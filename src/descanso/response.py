@@ -46,6 +46,7 @@ class BaseResponseTransformer(ResponseTransformer):
         self,
         spec: MethodSpec,
         fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
     ) -> Sequence[FieldOut]:
         return []
 
