@@ -31,12 +31,7 @@ from descanso.transformers.request import (
     JsonDump,
     Method,
 )
-from descanso.transformers.response import (
-    BodyModelLoad,
-    ErrorRaiser,
-    JsonLoad,
-    KeepResponse,
-)
+from descanso.transformers.response import BodyModelLoad, ErrorRaiser, JsonLoad
 from descanso.typing_compat import Unpack
 from .builder_base import (
     Transformer,
@@ -101,6 +96,7 @@ class JsonRPCIdGenerator(BaseRequestTransformer):
         self,
         spec: MethodSpec,
         fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
     ) -> Sequence[FieldOut]:
         return [
             FieldOut(
@@ -138,6 +134,7 @@ class JsonRPCMethod(BaseRequestTransformer):
         self,
         spec: MethodSpec,
         fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
     ) -> Sequence[FieldOut]:
         return [
             FieldOut(
@@ -167,6 +164,7 @@ class PackJsonRPC(BaseRequestTransformer):
         self,
         spec: MethodSpec,
         fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
     ) -> Sequence[FieldOut]:
         return []
 
@@ -282,7 +280,9 @@ class JsonRPCBuilder:
     ):
         pipeline.request_transformers.append(transformer)
         pipeline.fields_out.extend(
-            transformer.transform_fields(pipeline, pipeline.fields_in),
+            transformer.transform_fields(
+                pipeline, pipeline.fields_in, pipeline.fields_out,
+            ),
         )
 
     def _get_body_field(self, pipeline: MethodPipeline) -> FieldOut | None:
@@ -340,7 +340,7 @@ class JsonRPCBuilder:
         elif http_method:
             self._add_request_transformer(pipeline, Method(http_method))
 
-    def _add_default_response_transformers(self, spec: MethodSpec) -> None:
+    def _add_default_response_transformers(self, spec: MethodPipeline) -> None:
         error_raiser = self.params.get("error_raiser", ...)
         if error_raiser is ...:
             spec.response_transformers.append(ErrorRaiser())
@@ -361,17 +361,8 @@ class JsonRPCBuilder:
 
         spec.response_transformers.append(UnpackJsonRPC())
 
-        loader = self.params.get("response_body_loader")
-        if spec.result_type is HttpResponse:
-            spec.response_transformers.append(KeepResponse(need_body=False))
-        elif (
-            loader
-            and spec.result_type is not Any
-            and spec.result_type is not object
-        ):
-            spec.response_transformers.append(
-                BodyModelLoad(spec.result_type, loader=loader),
-            )
+        loader = self.params.get("response_body_loader") or None
+        spec.response_transformers.append(BodyModelLoad(loader=loader))
 
     def _add_default_jsonrpc_method(self, pipeline: MethodPipeline) -> None:
         jsonrpc_method_field = next(

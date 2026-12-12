@@ -12,7 +12,7 @@ from descanso.client import Dumper, Loader
 from descanso.fields import FieldDestination, FieldOut
 from descanso.method_pipeline import MethodPipeline
 from descanso.request import RequestTransformer
-from descanso.response import HttpResponse, ResponseTransformer
+from descanso.response import ResponseTransformer
 from descanso.signature import make_method_pipeline
 from descanso.transformers.request import (
     Body,
@@ -23,12 +23,7 @@ from descanso.transformers.request import (
     QueryMask,
     QueryModelDump,
 )
-from descanso.transformers.response import (
-    BodyModelLoad,
-    ErrorRaiser,
-    JsonLoad,
-    KeepResponse,
-)
+from descanso.transformers.response import BodyModelLoad, ErrorRaiser, JsonLoad
 from descanso.typing_compat import Unpack
 from .builder_base import (
     DEFAULT_BODY_PARAM,
@@ -148,7 +143,9 @@ class RestBuilder(Decorator):
     ):
         pipeline.request_transformers.append(transformer)
         pipeline.fields_out.extend(
-            transformer.transform_fields(pipeline, pipeline.fields_in),
+            transformer.transform_fields(
+                pipeline, pipeline.fields_in, pipeline.fields_out,
+            ),
         )
 
     def _get_body_field(self, pipeline: MethodPipeline) -> FieldOut | None:
@@ -206,19 +203,8 @@ class RestBuilder(Decorator):
         elif pre_loader:
             pipeline.response_transformers.append(pre_loader)
 
-        loader = self.params.get("response_body_loader")
-        if pipeline.result_type is HttpResponse:
-            pipeline.response_transformers.append(
-                KeepResponse(need_body=False),
-            )
-        elif (
-            loader
-            and pipeline.result_type is not Any
-            and pipeline.result_type is not object
-        ):
-            pipeline.response_transformers.append(
-                BodyModelLoad(pipeline.result_type, loader=loader),
-            )
+        loader = self.params.get("response_body_loader") or None
+        pipeline.response_transformers.append(BodyModelLoad(loader=loader))
 
     @overload
     def __call__(

@@ -10,6 +10,9 @@ from typing import (
 
 from .method_spec import MethodSpec
 
+EXTRA_BODY_TYPE = "body_type"
+EXTRA_RESPONSE_TYPE = "response_type"
+
 
 @unique
 class FieldDestination(Enum):
@@ -44,5 +47,7 @@ class Transformer(Protocol):
         self,
         spec: MethodSpec,
         fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
     ) -> Sequence[FieldOut]:
+        """Return only the fields this transformer declares."""
         raise NotImplementedError

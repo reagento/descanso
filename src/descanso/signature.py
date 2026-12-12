@@ -44,7 +44,7 @@ def make_method_pipeline(
     fields_in = get_func_fields(func, is_in_class=is_in_class)
     fields_out: list[FieldOut] = []
     for tr in transformers:
-        fields_out.extend(tr.transform_fields(spec, fields_in))
+        fields_out.extend(tr.transform_fields(spec, fields_in, fields_out))
 
     return MethodPipeline(
         name=spec.name,
