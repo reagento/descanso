@@ -49,6 +49,7 @@ def test_url():
         dirty[JsonLoad](),
         dirty[JsonRPCErrorRaiser](),
         dirty[UnpackJsonRPC](),
+        dirty[BodyModelLoad](loader=None),
     ]
 
 
@@ -103,7 +104,7 @@ def test_params():
         response_body_pre_load,
         json_rpc_error_raiser,
         dirty[UnpackJsonRPC](),
-        dirty[BodyModelLoad](type_hint=Model, loader=response_body_loader),
+        dirty[BodyModelLoad](loader=response_body_loader),
     ]
 
 
@@ -131,6 +132,7 @@ def test_override():
         dirty[JsonLoad](),
         dirty[JsonRPCErrorRaiser](),
         dirty[UnpackJsonRPC](),
+        dirty[BodyModelLoad](),
     ]
 
 

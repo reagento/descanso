@@ -26,7 +26,7 @@ def fields_in():
 )
 def test_list(spec, transformer, expected_params, fields_in):
     assert str(transformer)
-    assert transformer.transform_fields(spec, fields_in) == []
+    assert transformer.transform_fields(spec, fields_in, []) == []
     assert consumed_fields(fields_in, transformer) == []
     request = HttpRequest(
         query_params=[
@@ -54,7 +54,7 @@ def test_list(spec, transformer, expected_params, fields_in):
 )
 def test_dict(spec, transformer, expected_params, fields_in):
     assert str(transformer)
-    assert transformer.transform_fields(spec, fields_in) == []
+    assert transformer.transform_fields(spec, fields_in, []) == []
     assert consumed_fields(fields_in, transformer) == []
     request = HttpRequest(
         query_params=[
@@ -74,7 +74,7 @@ def test_dict(spec, transformer, expected_params, fields_in):
 def test_nested_php_style(spec, fields_in):
     transformer = PhpStyleQuery()
     assert str(transformer)
-    assert transformer.transform_fields(spec, fields_in) == []
+    assert transformer.transform_fields(spec, fields_in, []) == []
     assert consumed_fields(fields_in, transformer) == []
     request = HttpRequest(
         query_params=[

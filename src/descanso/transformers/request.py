@@ -9,7 +9,7 @@ from typing import Any, get_type_hints
 from kiss_headers import BasicAuthorization
 
 from descanso.client import Dumper
-from descanso.fields import FieldDestination
+from descanso.fields import EXTRA_BODY_TYPE, FieldDestination
 from descanso.method_spec import MethodSpec
 from descanso.request import (
     BaseRequestTransformer,
@@ -18,6 +18,7 @@ from descanso.request import (
     FileData,
     HttpRequest,
     KeyValue,
+    get_last_extra,
 )
 
 
@@ -69,6 +70,7 @@ class DestTransformer(BaseRequestTransformer):
         self,
         spec: MethodSpec,
         fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
     ) -> Sequence[FieldOut]:
         type_hint = self.type_hint
         for field in fields_in:
@@ -185,6 +187,7 @@ class BasicAuth(BaseRequestTransformer):
         self,
         spec: MethodSpec,
         fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
     ) -> Sequence[FieldOut]:
         for field in fields_in:
             if field.name in self.args:
@@ -265,8 +268,9 @@ class QueryMask(BaseRequestTransformer):
         self,
         spec: MethodSpec,
         fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
     ) -> Sequence[FieldOut]:
-        fields_out = []
+        query_fields = []
         for field in fields_in:
             if field.consumed_by:
                 continue
@@ -274,14 +278,14 @@ class QueryMask(BaseRequestTransformer):
                 continue
 
             field.consumed_by.append(self)
-            fields_out.append(
+            query_fields.append(
                 FieldOut(
                     name=self._transform_name(field.name),
                     dest=FieldDestination.QUERY,
                     type_hint=field.type_hint,
                 ),
             )
-        return fields_out
+        return query_fields
 
     def transform_request(
         self,
@@ -327,6 +331,7 @@ class Url(BaseRequestTransformer):
         self,
         spec: MethodSpec,
         fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
     ) -> Sequence[FieldOut]:
         for field in fields_in:
             if field.name in self.args:
@@ -367,6 +372,7 @@ class File(BaseRequestTransformer):
         self,
         spec: MethodSpec,
         fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
     ) -> Sequence[FieldOut]:
         for field in fields_in:
             if field.name == self.arg:
@@ -419,6 +425,7 @@ class Body(BaseRequestTransformer):
         self,
         spec: MethodSpec,
         fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
     ) -> Sequence[FieldOut]:
         for field in fields_in:
             if field.name == self.arg:
@@ -450,6 +457,8 @@ class Body(BaseRequestTransformer):
 
 
 class BodyModelDump(BaseRequestTransformer):
+    """Use Extra with EXTRA_BODY_TYPE to select the body type per call."""
+
     def __init__(self, dumper: Dumper) -> None:
         self.dumper = dumper
 
@@ -469,6 +478,7 @@ class BodyModelDump(BaseRequestTransformer):
             ),
             Any,
         )
+        type_hint = get_last_extra(request, EXTRA_BODY_TYPE, type_hint)
         request.body = self.dumper.dump(request.body, type_hint)
         return request
 
@@ -550,6 +560,7 @@ class Skip(BaseRequestTransformer):
         self,
         spec: MethodSpec,
         fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
     ) -> Sequence[FieldOut]:
         if not self.arg:
             return []

@@ -4,17 +4,32 @@ from typing import Any
 
 from descanso.client import Loader
 from descanso.exceptions import ClientError, ServerError
-from descanso.fields import FieldIn, FieldOut
+from descanso.fields import EXTRA_RESPONSE_TYPE, FieldIn, FieldOut
 from descanso.method_spec import MethodSpec
-from descanso.request import HttpRequest
+from descanso.request import HttpRequest, get_last_extra
 from descanso.response import BaseResponseTransformer, HttpResponse
 
 
+def _keep_response(response: HttpResponse) -> HttpResponse:
+    return HttpResponse(
+        url=response.url,
+        status_code=response.status_code,
+        status_text=response.status_text,
+        headers=response.headers,
+        body=response,
+    )
+
+
 class BodyModelLoad(BaseResponseTransformer):
+    """Omit the type hint to use the method's return annotation.
+
+    Use Extra with EXTRA_RESPONSE_TYPE to select the response type per call.
+    """
+
     def __init__(
         self,
-        type_hint: Any,
-        loader: Loader,
+        type_hint: object = ...,
+        loader: Loader | None = None,
     ) -> None:
         self.type_hint = type_hint
         self.loader = loader
@@ -28,7 +43,22 @@ class BodyModelLoad(BaseResponseTransformer):
         request: HttpRequest,
         response: HttpResponse,
     ) -> HttpResponse:
-        response.body = self.loader.load(response.body, self.type_hint)
+        loader = self.loader
+        override = (
+            get_last_extra(request, EXTRA_RESPONSE_TYPE, ...)
+            if loader is not None
+            else ...
+        )
+        type_hint = self.type_hint if override is ... else override
+        if type_hint is ...:
+            type_hint = spec.result_type
+            if type_hint is HttpResponse:
+                return _keep_response(response)
+            if type_hint is Any or type_hint is object:
+                return response
+
+        if loader is not None:
+            response.body = loader.load(response.body, type_hint)
         return response
 
     def __repr__(self):
@@ -134,13 +164,7 @@ class KeepResponse(BaseResponseTransformer):
         request: HttpRequest,
         response: HttpResponse,
     ) -> HttpResponse:
-        return HttpResponse(
-            url=response.url,
-            status_code=response.status_code,
-            status_text=response.status_text,
-            headers=response.headers,
-            body=response,
-        )
+        return _keep_response(response)
 
     def __repr__(self):
         return f"{self.__class__.__name__}(need_body={self._need_body})"

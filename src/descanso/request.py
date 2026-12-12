@@ -38,6 +38,17 @@ class HttpRequest:
     method: str = "GET"
 
 
+def get_last_extra(
+    request: HttpRequest,
+    name: str,
+    default: object,
+) -> object:
+    for key, value in reversed(request.extras):
+        if key == name:
+            return value
+    return default
+
+
 @runtime_checkable
 class RequestTransformer(Transformer, Protocol):
     @abstractmethod
@@ -45,6 +56,7 @@ class RequestTransformer(Transformer, Protocol):
         self,
         spec: MethodSpec,
         fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
     ) -> Sequence[FieldOut]:
         raise NotImplementedError
 
@@ -65,6 +77,7 @@ class BaseRequestTransformer(RequestTransformer):
         self,
         spec: MethodSpec,
         fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
     ) -> Sequence[FieldOut]:
         return []
 
@@ -93,11 +106,12 @@ class PipeRequestTransformer(BaseRequestTransformer):
         self,
         spec: MethodSpec,
         fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
     ) -> Sequence[FieldOut]:
-        res: list[FieldOut] = []
+        result = list(fields_out)
         for other in self.others:
-            res.extend(other.transform_fields(spec, fields_in))
-        return res
+            result.extend(other.transform_fields(spec, fields_in, result))
+        return result[len(fields_out):]
 
     def transform_request(
         self,
