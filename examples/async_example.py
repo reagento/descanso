@@ -87,5 +87,5 @@ async def main():
             print(await client.upload_image(f))
 
 
-loop = asyncio.get_event_loop()
+loop = asyncio.new_event_loop()
 loop.run_until_complete(main())

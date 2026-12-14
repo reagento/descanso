@@ -163,7 +163,37 @@ You can set ``response_body_loader`` to provide a ``Loader`` instance for conver
             ...
 
 
-To get full response with unprocessed body use ``HttpResponse`` as a method result type.
+Use ``HttpResponse`` as the method's return type to get the full response.
+The configured ``response_body_pre_load`` still runs. For methods that only need
+the status or headers, set ``response_body_pre_load=None`` to skip JSON loading.
+
+
+Response headers
+-------------------------------
+
+Use ``response.get_raw_header("Content-Type")`` on the returned ``HttpResponse``
+or in a transformer to read a transport value without parsing headers.
+Missing headers return ``None`` or the default you pass as the second argument.
+
+.. code-block:: python
+
+    content_type = response.get_raw_header("Content-Type", "application/octet-stream")
+
+The first access to ``response.headers`` parses the headers into a
+``kiss_headers.Headers`` object. Later accesses on the same response reuse it.
+Use ``response.headers["Content-Type"]`` for a required header or
+``response.headers.get("ETag")`` for an optional one.
+The transport determines how repeated values are returned.
+
+Type checkers reject changes to ``response.raw_headers``. At runtime,
+the response uses the transport's original mapping without copying it.
+
+Treat ``response.headers`` as read-only. Editing parsed headers can make their
+values differ from what ``get_raw_header()`` returns. To set outgoing headers,
+use the ``Header`` request transformer.
+
+When creating an ``HttpResponse`` directly, pass the transport mapping as
+``raw_headers=``.
 
 
 Status code

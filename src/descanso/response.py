@@ -1,9 +1,9 @@
 from abc import abstractmethod
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Final, Protocol, runtime_checkable
 
-from kiss_headers import Headers
+from kiss_headers import Headers, parse_it
 
 from .fields import FieldIn, FieldOut, Transformer
 from .method_spec import MethodSpec
@@ -15,8 +15,49 @@ class HttpResponse:
     status_code: int
     status_text: str
     url: str = ""
-    headers: Headers = field(default_factory=Headers)
     body: Any = None
+    raw_headers: Final[Mapping[str, str] | None] = field(
+        default=None,
+        kw_only=True,
+        repr=False,
+    )
+    _headers: Headers | None = field(
+        default=None,
+        init=False,
+        repr=False,
+        compare=False,
+    )
+
+    @property
+    def headers(self) -> Headers:
+        if self._headers is None:
+            if self.raw_headers is None:
+                self._headers = Headers()
+            else:
+                self._headers = parse_it(self.raw_headers)
+        return self._headers
+
+    def as_body(self) -> "HttpResponse":
+        """Let subsequent transformers work with the full response as body."""
+        wrapper = HttpResponse(
+            status_code=self.status_code,
+            status_text=self.status_text,
+            url=self.url,
+            body=self,
+            raw_headers=self.raw_headers,
+        )
+        wrapper._headers = self._headers
+        return wrapper
+
+    def get_raw_header(
+        self,
+        name: str,
+        default: str | None = None,
+    ) -> str | None:
+        """Read a transport value without parsing the headers."""
+        if self.raw_headers is None:
+            return default
+        return self.raw_headers.get(name, default)
 
 
 @runtime_checkable

@@ -15,27 +15,33 @@ from descanso.transformers.response import (
 )
 
 
-def test_keep_response(spec):
-    json_load = KeepResponse(need_body=True)
+def test_keep_response(spec: MethodSpec) -> None:
+    keep = KeepResponse(need_body=True)
+    raw_headers = {"ETag": '"revision-1"'}
     response = HttpResponse(
         status_code=200,
         status_text="OK",
+        raw_headers=raw_headers,
         body='{"x": 1}',
     )
-    response2 = json_load.transform_response(
-        spec,
-        [],
-        [],
-        {},
-        HttpRequest(),
-        response,
-    )
-    assert str(json_load)
-    assert response2 == HttpResponse(
+    result = keep.transform_response(spec, [], [], {}, HttpRequest(), response)
+    assert str(keep)
+    assert result.get_raw_header("ETag") == '"revision-1"'
+    assert str(result.headers["ETag"]) == '"revision-1"'
+    assert result == HttpResponse(
         status_code=200,
         status_text="OK",
+        raw_headers=raw_headers,
         body=response,
     )
+
+
+def test_response_without_raw_headers() -> None:
+    response = HttpResponse(200, "OK")
+
+    assert "X-Test" not in response.headers
+    assert response.headers.get("X-Test") is None
+    assert response.get_raw_header("X-Test", "fallback") == "fallback"
 
 
 def test_json_load(spec):
@@ -137,7 +143,8 @@ def test_model_load_keeps_http_response(
     with_loader: bool,
 ) -> None:
     loader = StubLoader() if with_loader else None
-    response = HttpResponse(200, "OK", body="x")
+    headers = {"X-Test": "provided"}
+    response = HttpResponse(200, "OK", body="x", raw_headers=headers)
     result = BodyModelLoad(loader=loader).transform_response(
         replace(spec, result_type=HttpResponse),
         [],
@@ -146,4 +153,10 @@ def test_model_load_keeps_http_response(
         HttpRequest(),
         response,
     )
-    assert result == HttpResponse(200, "OK", body=response)
+    assert result == HttpResponse(
+        200,
+        "OK",
+        body=response,
+        raw_headers=headers,
+    )
+    assert str(result.headers["X-Test"]) == "provided"

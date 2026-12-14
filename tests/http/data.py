@@ -8,9 +8,8 @@ from descanso.response import HttpResponse
 
 
 class HasHeaders:
-    def __init__(self, *headers: Header) -> None:
-        self.orig = headers
-        self.headers = headers
+    def __init__(self, *headers: Header, raw: dict[str, str]) -> None:
+        self.raw = raw
         self.headers: dict[str, Header | list[Header]] = {}
         for header in headers:
             if header.name in self.headers:
@@ -22,7 +21,11 @@ class HasHeaders:
             else:
                 self.headers[header.name] = header
 
-    def __eq__(self, other: HttpResponse):
+    def __eq__(self, other: object) -> bool:
+        if not isinstance(other, HttpResponse):
+            return NotImplemented
+        for name, raw_value in self.raw.items():
+            assert other.get_raw_header(name) == raw_value
         for name, value in self.headers.items():
             assert other.headers.get(name) == value
         return True
@@ -35,6 +38,7 @@ def req_resp():
                 url="/query_xxy",
                 query_params=[
                     ("x", 1),
+                    ("ignored", None),
                     ("x", 2),
                     ("y", 3),
                 ],
@@ -75,6 +79,7 @@ def req_resp():
                 Header("X-Test", "2"),
                 Header("X-Test", "3"),
                 Header("Another", "value"),
+                raw={"another": "value"},
             ),
         ),
         (

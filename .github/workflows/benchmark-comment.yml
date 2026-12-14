@@ -1,0 +1,62 @@
+name: Publish benchmark report
+
+on:
+  workflow_run:
+    workflows: [REST client benchmark]
+    # Fork PRs supply only JSON. The publisher runs the renderer from develop.
+    types: [completed] # zizmor: ignore[dangerous-triggers]
+
+permissions: {}
+
+jobs:
+  comment:
+    if: >-
+      github.event.workflow_run.event == 'pull_request' &&
+      github.event.workflow_run.conclusion == 'success'
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      pull-requests: write
+    concurrency:
+      group: ${{ github.workflow }}-${{ github.event.workflow_run.head_repository.id }}-${{ github.event.workflow_run.head_branch }}
+
+    steps:
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          ref: refs/heads/develop
+          persist-credentials: false
+
+      # Fork runs can have an empty workflow_run.pull_requests list.
+      - uses: juliangruber/find-pull-request-action@0d2ca757412e2742b5cd5ce4ff56757c65652605 # v1.12.0
+        id: pr
+        with:
+          base: develop
+          branch: ${{ github.event.workflow_run.head_repository.owner.login }}:${{ github.event.workflow_run.head_branch }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        id: download
+        if: >-
+          steps.pr.outputs.matching-pr-count == '1' &&
+          steps.pr.outputs.head-sha == github.event.workflow_run.head_sha
+        with:
+          name: results.json
+          path: ${{ runner.temp }}/benchmark
+          skip-decompress: true
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+
+      - name: Render benchmark report
+        if: steps.download.outputs.download-path
+        run: python3 -I benchmarks/report.py "$RUNNER_TEMP/benchmark/results.json" report.md
+
+      - uses: marocchino/sticky-pull-request-comment@5770ad5eb8f42dd2c4f34da00c94c5381e49af88 # v3.0.5
+        if: steps.download.outputs.download-path
+        with:
+          number: ${{ steps.pr.outputs.number }}
+          header: rest-client-benchmark
+          path: report.md
+          message: |
+            {{{content}}}
+
+            [Benchmark run](${{ github.event.workflow_run.html_url }}) for `${{ github.event.workflow_run.head_sha }}`
