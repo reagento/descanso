@@ -16,7 +16,7 @@ def _call_signature(func: Callable[..., object]) -> Signature:
 
 
 @dataclass(frozen=True, slots=True)
-class ArgumentBinder:
+class CallArgumentsResolver:
     signature: Signature
     parameter_names: frozenset[str]
     positional_names: tuple[str, ...]
@@ -24,7 +24,10 @@ class ArgumentBinder:
     defaults: tuple[tuple[str, object], ...]
 
     @classmethod
-    def from_callable(cls, func: Callable[..., object]) -> "ArgumentBinder":
+    def from_callable(
+        cls,
+        func: Callable[..., object],
+    ) -> "CallArgumentsResolver":
         signature = _call_signature(func)
         parameters = signature.parameters.values()
         variadic_kinds = (Parameter.VAR_POSITIONAL, Parameter.VAR_KEYWORD)
@@ -48,30 +51,57 @@ class ArgumentBinder:
             ),
         )
 
-    def bind(
+    def resolve(
         self,
         args: tuple[object, ...],
         kwargs: dict[str, object],
     ) -> dict[str, object]:
-        if self.variadic_names or len(args) > len(self.positional_names):
-            return self._bind_with_signature(args, kwargs)
+        if self.variadic_names:
+            return self._resolve_variadic(args, kwargs)
 
-        arguments = dict(zip(self.positional_names, args, strict=False))
+        arguments = self._resolve_positional(args, kwargs)
         if not kwargs and len(args) == len(self.parameter_names):
             return arguments
 
         arguments.update(kwargs)
-        # A duplicate positional and keyword argument overwrites one entry.
-        if len(arguments) == len(args) + len(kwargs):
-            for name, default in self.defaults:
-                arguments.setdefault(name, default)
-            if arguments.keys() == self.parameter_names:
-                return arguments
+        for name, default in self.defaults:
+            arguments.setdefault(name, default)
+        if arguments.keys() != self.parameter_names:
+            self._check_names(arguments)
+        return arguments
 
-        # Let Signature.bind report invalid calls with its usual TypeError.
-        return self._bind_with_signature(args, kwargs)
+    def _resolve_positional(
+        self,
+        args: tuple[object, ...],
+        kwargs: dict[str, object],
+    ) -> dict[str, object]:
+        arguments: dict[str, object] = {}
+        for index, value in enumerate(args):
+            if index >= len(self.positional_names):
+                message = "too many positional arguments"
+                raise TypeError(message)
+            name = self.positional_names[index]
+            if name in kwargs:
+                message = f"multiple values for argument {name!r}"
+                raise TypeError(message)
+            arguments[name] = value
+        return arguments
 
-    def _bind_with_signature(
+    def _check_names(self, arguments: dict[str, object]) -> None:
+        for param in self.signature.parameters.values():
+            if param.name in arguments:
+                continue
+            kind = (
+                "keyword-only " if param.kind == Parameter.KEYWORD_ONLY else ""
+            )
+            message = f"missing a required {kind}argument: {param.name!r}"
+            raise TypeError(message)
+        for name in arguments:
+            if name not in self.parameter_names:
+                message = f"got an unexpected keyword argument {name!r}"
+                raise TypeError(message)
+
+    def _resolve_variadic(
         self,
         args: tuple[object, ...],
         kwargs: dict[str, object],

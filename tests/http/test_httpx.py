@@ -9,6 +9,7 @@ from descanso import JsonRPCBuilder, JsonRPCError, RestBuilder
 from descanso.http.httpx import AsyncHttpxClient, HttpxClient
 from descanso.request import HttpRequest
 from descanso.response import HttpResponse
+from descanso.transformers.response import ErrorRaiser
 from .data import req_resp
 
 
@@ -87,16 +88,23 @@ def test_rest_httpx(server_addr, sync_session):
     assert resp == {"y": 2}
 
 
-def test_full_response_headers() -> None:
+@pytest.mark.parametrize("need_body", [False, True])
+def test_full_response(*, need_body: bool) -> None:
     class ClientWithHeaders(HttpxClient):
         @RestBuilder().get("/", response_body_pre_load=None)
         def fetch(self) -> HttpResponse:
             raise NotImplementedError
 
-    raw = Response(200, headers={"X-Test": "received"})
+    raw = Response(200, headers={"X-Test": "received"}, content=b"data")
     with Client(transport=MockTransport(lambda _: raw)) as session:
-        response = ClientWithHeaders("https://example.test", session).fetch()
+        client = ClientWithHeaders(
+            "https://example.test",
+            session,
+            transformers=[ErrorRaiser(need_body=need_body)],
+        )
+        response = client.fetch()
 
+    assert response.body == (b"data" if need_body else None)
     assert response.get_raw_header("X-Test") == "received"
     assert str(response.headers["X-Test"]) == "received"
 

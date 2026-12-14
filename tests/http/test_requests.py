@@ -9,6 +9,7 @@ from requests_mock import Adapter
 from descanso import JsonRPCBuilder, JsonRPCError, RestBuilder
 from descanso.http.requests import RequestsClient, RequestsResponseWrapper
 from descanso.request import HttpRequest
+from descanso.transformers.request import Header
 from .data import req_resp
 
 
@@ -48,7 +49,7 @@ def test_rest_requests(server_addr):
     assert resp == {"y": 2}
 
 
-def test_rest_request_with_default_and_keyword_only_arguments():
+def test_rest_request_with_default_and_keyword_only_arguments() -> None:
     rest = RestBuilder()
 
     class Client(RequestsClient):
@@ -67,11 +68,16 @@ def test_rest_request_with_default_and_keyword_only_arguments():
         "GET",
         "https://example.test/items/42?locale=en&limit=2",
         complete_qs=True,
+        request_headers={"Accept-Language": "en"},
         json={"id": 42},
     )
     with requests.Session() as session:
         session.mount("https://example.test/", adapter)
-        client = Client("https://example.test", session)
+        client = Client(
+            "https://example.test",
+            session,
+            transformers=[Header("Accept-Language", "{locale}")],
+        )
         assert client.get_item(42, limit=2) == {"id": 42}
         with pytest.raises(TypeError):
             client.get_item(42)
