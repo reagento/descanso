@@ -58,9 +58,8 @@ You need to have ``descanso.Loader`` and ``descanso.Dumper`` implementations. Or
 Type hints are optional and guide model conversion. The method body is ignored.
 
 * The URL template can reference method arguments, including ``self``.
-* The default builder looks for an unused argument named ``body`` and sends it as JSON.
-* Automatic query parameters come from arguments left after URL formatting, body selection,
-  and explicit transformers such as ``Header``, ``File``, or ``Extra``.
+* By default, an unused ``body`` argument becomes the JSON body.
+* Arguments left unused by method and builder transformers become query parameters.
 
 To customize this behavior refer :ref:`configuration`
 

@@ -18,9 +18,16 @@ Request configuration
 Query parameters
 --------------------------
 
-To mark a method parameter as a query parameter use ``Query(name)`` transformer.
+``RestBuilder`` uses arguments left unused by method and builder transformers as
+automatic query parameters. Client instance transformers run later, so arguments
+they use can still appear in the query. With ``Header("X-Tenant", "{tenant}")``
+on the client, add ``Skip("tenant")`` to the method decorator to send
+``tenant`` only in the header.
 
-To generate a query parameter dynamically use ``Query(name, template)``. Template can be a Python Format-string or a function. E.g.
+Use ``Query(name)`` to map a method argument to a query parameter, or
+``Query(name, template)`` to compute a value with a format string or callable.
+Callable templates use positional-or-keyword parameters with the same names as
+the method arguments.
 
 .. code-block:: python
 
@@ -129,9 +136,9 @@ After dumping body is converted to plain text using ``request_body_post_dump`` w
             ...
 
 
-With ``request_body_dumper`` configured, use ``Extra`` with
-``EXTRA_BODY_TYPE`` to select the serialization type per call. Use ``Body``
-explicitly when the ``Extra`` template reads the request body argument.
+With ``request_body_dumper`` configured, use ``Extra(EXTRA_BODY_TYPE, template)``
+to select the serialization type per call. Add ``Body`` if the template uses the
+body argument.
 
 .. code-block:: python
 
@@ -180,14 +187,13 @@ You can set ``response_body_loader`` to provide a ``Loader`` instance for conver
             ...
 
 
-Use ``HttpResponse`` as the method's return type to get the full response.
-The configured ``response_body_pre_load`` still runs. For methods that only need
-the status or headers, set ``response_body_pre_load=None`` to skip JSON loading.
+Return ``HttpResponse`` to get the full response. The pre-loader still runs.
+For REST, set ``response_body_pre_load=None`` to skip JSON parsing.
+JSON-RPC requires a pre-loader that parses its response envelope.
 
 
-With ``response_body_loader`` configured, use ``Extra`` with
-``EXTRA_RESPONSE_TYPE`` to select a response model per call. The return
-annotation supplies the default type when the call provides no override.
+With ``response_body_loader`` configured, use ``Extra(EXTRA_RESPONSE_TYPE, template)``
+to select a model per call. The return annotation supplies the default type.
 
 .. code-block:: python
 
@@ -250,6 +256,9 @@ Status code checking is done by an ``ErrorRaiser`` class set as a ``error_raiser
 You can join multiple transformers using ``|`` if you want different logic.
 
 .. code-block:: python
+
+    from descanso import RestBuilder
+    from descanso.transformers.response import ErrorRaiser
 
     rest = RestBuilder(
         error_raiser=ErrorRaiser(codes=[422], need_body=True) | ErrorRaiser()

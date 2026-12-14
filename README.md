@@ -75,8 +75,8 @@ Type hints are optional and guide model conversion. The method body is ignored.
 
 Use method arguments to format the URL. The default builder looks for an unused
 argument named `body` and sends it as JSON. Automatic query parameters come from
-arguments left after URL formatting, body selection, and explicit transformers
-such as `Header`, `File`, or `Extra`.
+arguments left after URL formatting, body selection, and transformers configured
+on the method or builder, such as `Header`, `File`, or `Extra`.
 
 ```python
 from descanso.http.requests import RequestsClient

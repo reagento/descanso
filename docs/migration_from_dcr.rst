@@ -78,14 +78,15 @@ Basic usage
 
 
     # descanso
-    from descanso.request_transformers import Query
+    from descanso.transformers.request import Query
 
     class RealClient(RequestsClient):
         @rest.get("/", Query("perPage", "{per_page}"))
         def get_all(self, per_page: int) -> list[Model]: ...
 
 
-5. **Replace** ``body_name`` with ``Body()``. You can do it per method or on the RestBuilder.
+5. **Select the body argument.** Set ``body_name`` on the builder or method
+   decorator to change the default. An explicit ``Body("data")`` takes precedence.
 
 .. code-block:: python
 
@@ -136,10 +137,8 @@ Earlier you had several reasons to override methods
 
 1. **Authorization**. See :ref:`authorization`
 
-2. **Handling 204**. With the default REST configuration, an empty 204 response
-   returns ``None``. The default ``JsonLoad`` parses responses with status codes
-   200, 201 and 202. Adding 204 to its codes makes an empty response raise
-   ``JSONDecodeError``.
+2. **Handling 204**. An empty REST response with status 204 returns ``None``
+   by default. Adding 204 to ``JsonLoad`` causes ``JSONDecodeError`` on empty bodies.
 
 3. **Retrieving the raw body for errors**. Set
    ``error_raiser=ErrorRaiser(need_body=True)`` to read the response body before raising.
@@ -148,12 +147,10 @@ Earlier you had several reasons to override methods
 Handling 4xx and 5xx
 -----------------------------
 
-Use ``error_raiser`` to configure which HTTP statuses raise errors. Response
-transformers passed as positional arguments to the method decorator run before
-the error raiser. The ``response_body_pre_load`` stage runs after it.
-
-To get parsed JSON from a 422 response in ``ClientError.body``, pass
-``JsonLoad(codes=(422,))`` directly to the method decorator.
+Use ``error_raiser`` to configure which HTTP statuses raise errors. It runs
+after the decorator's positional response transformers and before
+``response_body_pre_load``. Pass ``JsonLoad(codes=(422,))`` directly to the
+decorator to get parsed JSON in ``ClientError.body``.
 
 .. code-block:: python
 
