@@ -73,4 +73,5 @@ class _RequestsContext:
         return RequestsResponseWrapper(resp)
 
     def __exit__(self, *exc: object) -> None:
+        # By default, Requests reads the body and releases the connection.
         pass

@@ -179,13 +179,21 @@ Missing headers return ``None`` or the default you pass as the second argument.
 
     content_type = response.get_raw_header("Content-Type", "application/octet-stream")
 
-The first access to ``response.headers`` parses the headers with ``kiss-headers``.
-Later accesses reuse the parsed headers.
-Edits to the parsed headers leave the transport values unchanged.
+The first access to ``response.headers`` parses the headers into a
+``kiss_headers.Headers`` object. Later accesses on the same response reuse it.
+Use ``response.headers["Content-Type"]`` for a required header or
+``response.headers.get("ETag")`` for an optional one.
 The transport determines how repeated values are returned.
 
+Type checkers reject changes to ``response.raw_headers``. At runtime,
+the response uses the transport's original mapping without copying it.
+
+Treat ``response.headers`` as read-only. Editing parsed headers can make their
+values differ from what ``get_raw_header()`` returns. To set outgoing headers,
+use the ``Header`` request transformer.
+
 When creating an ``HttpResponse`` directly, pass the transport mapping as
-``raw_headers=``. To supply parsed headers, assign them to ``response.headers``.
+``raw_headers=``.
 
 
 Status code

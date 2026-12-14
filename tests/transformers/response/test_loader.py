@@ -2,7 +2,6 @@ from dataclasses import replace
 from typing import Any
 
 import pytest
-from kiss_headers import Header, Headers
 
 from descanso import Loader
 from descanso.fields import EXTRA_RESPONSE_TYPE
@@ -39,11 +38,10 @@ def test_keep_response(spec: MethodSpec) -> None:
 
 def test_response_without_raw_headers() -> None:
     response = HttpResponse(200, "OK")
-    response.headers["X-Test"] = "edited"
 
-    assert str(response.headers["X-Test"]) == "edited"
+    assert "X-Test" not in response.headers
+    assert response.headers.get("X-Test") is None
     assert response.get_raw_header("X-Test", "fallback") == "fallback"
-    assert "X-Test" not in HttpResponse(200, "OK").headers
 
 
 def test_json_load(spec):
@@ -145,8 +143,8 @@ def test_model_load_keeps_http_response(
     with_loader: bool,
 ) -> None:
     loader = StubLoader() if with_loader else None
-    response = HttpResponse(200, "OK", body="x")
-    response.headers = Headers(Header("X-Test", "provided"))
+    headers = {"X-Test": "provided"}
+    response = HttpResponse(200, "OK", body="x", raw_headers=headers)
     result = BodyModelLoad(loader=loader).transform_response(
         replace(spec, result_type=HttpResponse),
         [],
@@ -155,5 +153,10 @@ def test_model_load_keeps_http_response(
         HttpRequest(),
         response,
     )
-    assert result == HttpResponse(200, "OK", body=response)
+    assert result == HttpResponse(
+        200,
+        "OK",
+        body=response,
+        raw_headers=headers,
+    )
     assert str(result.headers["X-Test"]) == "provided"

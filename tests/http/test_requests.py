@@ -93,7 +93,8 @@ def test_raw_header_preserves_transport_value() -> None:
     assert response.get_raw_header("Missing") is None
     assert response.get_raw_header("Missing", "fallback") == "fallback"
 
-    response.headers["Content-Type"] = "application/json"
+    (content_type,) = response.headers
+    assert content_type.get("charset") == "utf-8"
     assert response.get_raw_header("Content-Type") == value
 
 

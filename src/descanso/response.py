@@ -1,7 +1,7 @@
 from abc import abstractmethod
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, Protocol, runtime_checkable
+from typing import Any, Final, Protocol, runtime_checkable
 
 from kiss_headers import Headers, parse_it
 
@@ -16,7 +16,7 @@ class HttpResponse:
     status_text: str
     url: str = ""
     body: Any = None
-    raw_headers: Mapping[str, str] | None = field(
+    raw_headers: Final[Mapping[str, str] | None] = field(
         default=None,
         kw_only=True,
         repr=False,
@@ -37,10 +37,6 @@ class HttpResponse:
                 self._headers = parse_it(self.raw_headers)
         return self._headers
 
-    @headers.setter
-    def headers(self, headers: Headers) -> None:
-        self._headers = headers
-
     def as_body(self) -> "HttpResponse":
         """Let subsequent transformers work with the full response as body."""
         wrapper = HttpResponse(
@@ -58,7 +54,7 @@ class HttpResponse:
         name: str,
         default: str | None = None,
     ) -> str | None:
-        """Read the transport value, ignoring edits to parsed headers."""
+        """Read a transport value without parsing the headers."""
         if self.raw_headers is None:
             return default
         return self.raw_headers.get(name, default)

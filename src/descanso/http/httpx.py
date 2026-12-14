@@ -119,6 +119,7 @@ class _HttpxContext:
         return HttpxResponseWrapper(response)
 
     def __exit__(self, *exc: object) -> None:
+        # HTTPX closes the response stream before request() returns.
         pass
 
 
@@ -168,4 +169,5 @@ class _AsyncHttpxContext:
         return HttpxResponseWrapper(response)
 
     async def __aexit__(self, *exc: object) -> None:
+        # HTTPX closes the response stream before request() returns.
         pass
