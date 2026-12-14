@@ -10,7 +10,7 @@ Quickstart
 
 .. code-block:: shell
 
-    pip install descanso requests
+    pip install descanso requests adaptix
 
 
 2. **Declare models for request and response body**
@@ -55,12 +55,12 @@ You need to have ``descanso.Loader`` and ``descanso.Dumper`` implementations. Or
         ...
 
 6. **Declare methods** using ``rest.get``/``rest.post``/``rest.delete``/``rest.patch``/``rest.put`` decorators.
-Type hints are required. Body of method is ignored.
+Type hints are optional and guide model conversion. The method body is ignored.
 
-* First decorator params is an URL template as a python Format-string. You can reference any method params here (including self)
-* By default, parameter called ``body`` is used as a request body.
-* All other method params are treated as query params.
-* Type hints are important
+* The URL template can reference method arguments, including ``self``.
+* The default builder looks for an unused argument named ``body`` and sends it as JSON.
+* Automatic query parameters come from arguments left after URL formatting, body selection,
+  and explicit transformers such as ``Header``, ``File``, or ``Extra``.
 
 To customize this behavior refer :ref:`configuration`
 
@@ -95,4 +95,4 @@ To customize this behavior refer :ref:`configuration`
         base_url="https://example.com/api",
         session=Session()
     )
-    client.get_todo(5)
+    client.get_todo("5")

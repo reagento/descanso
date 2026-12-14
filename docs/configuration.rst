@@ -38,8 +38,8 @@ To generate a query parameter dynamically use ``Query(name, template)``. Templat
             "/",
             Query("body"),
             Query("limit", lambda: 10),
-            Query("offset", offset_from_page)
-            Query("name_re", "{short_name}.*")
+            Query("offset", offset_from_page),
+            Query("name_re", "{short_name}.*"),
         )
         def get(self, body: int, page: int, short_name: str):
             ...
@@ -90,17 +90,13 @@ Headers can be simply set in the same way as query parameters. Just use ``Header
 
     rest = RestBuilder()
 
-    def offset_from_page(page: int) -> int:
-        return page*10
-
-
     class Client:
         token = "xxx"
 
         @rest.get(
             "/",
             Header("Authorization", "Bearer {self.token}"),
-            Query("X-MY_HEADER", lambda: "hello"),
+            Header("X-MY_HEADER", lambda: "hello"),
         )
         def get(self):
             ...
@@ -118,6 +114,7 @@ After dumping body is converted to plain text using ``request_body_post_dump`` w
 
     from adaptix import Retort
     from descanso import RestBuilder
+    from descanso.transformers.request import Body, JsonDump
 
 
     rest = RestBuilder(
@@ -129,6 +126,26 @@ After dumping body is converted to plain text using ``request_body_post_dump`` w
     class Client:
         @rest.post("/", Body("data"))
         def send_data(self, data: Model) -> None:
+            ...
+
+
+With ``request_body_dumper`` configured, use ``Extra`` with
+``EXTRA_BODY_TYPE`` to select the serialization type per call. Use ``Body``
+explicitly when the ``Extra`` template reads the request body argument.
+
+.. code-block:: python
+
+    from descanso.fields import EXTRA_BODY_TYPE
+    from descanso.http.requests import RequestsClient
+    from descanso.transformers.request import Body, Extra
+
+    class Client(RequestsClient):
+        @rest.post(
+            "/devices",
+            Body("body"),
+            Extra(EXTRA_BODY_TYPE, lambda body: type(body)),
+        )
+        def create_device(self, body: object) -> object:
             ...
 
 
@@ -148,7 +165,7 @@ You can set ``response_body_loader`` to provide a ``Loader`` instance for conver
 
     from adaptix import Retort
     from descanso import RestBuilder
-    from descanso.transformers.request import JsonLoad
+    from descanso.transformers.response import JsonLoad
 
 
     rest = RestBuilder(
@@ -166,6 +183,35 @@ You can set ``response_body_loader`` to provide a ``Loader`` instance for conver
 Use ``HttpResponse`` as the method's return type to get the full response.
 The configured ``response_body_pre_load`` still runs. For methods that only need
 the status or headers, set ``response_body_pre_load=None`` to skip JSON loading.
+
+
+With ``response_body_loader`` configured, use ``Extra`` with
+``EXTRA_RESPONSE_TYPE`` to select a response model per call. The return
+annotation supplies the default type when the call provides no override.
+
+.. code-block:: python
+
+    from dataclasses import dataclass
+
+    from descanso.fields import EXTRA_RESPONSE_TYPE
+    from descanso.http.requests import RequestsClient
+    from descanso.transformers.request import Extra
+
+    @dataclass
+    class DeviceSummary:
+        id: int
+
+    class Client(RequestsClient):
+        @rest.get(
+            "/devices/{device_id}",
+            Extra(EXTRA_RESPONSE_TYPE, lambda model: model),
+        )
+        def get_device(
+            self,
+            device_id: int,
+            model: type[DeviceSummary] = DeviceSummary,
+        ) -> DeviceSummary:
+            ...
 
 
 Response headers
