@@ -27,8 +27,8 @@ from descanso.transformers.request import (
 from .utils import consumed_fields
 
 
-def query_int(i: int) -> int:
-    return i + 1
+def query_int(i: int, step: int = 1) -> int:
+    return i + step
 
 
 @pytest.fixture
@@ -318,6 +318,7 @@ def test_skip(spec, transformer, consumed, out, fields_in, data_in):
     [
         ("/", "/", []),
         ("/{i}/{s}", "/1/hello", ["i", "s"]),
+        ("/{{v}}/{user_id:04d}/{s[0]}", "/{v}/0123/h", ["s", "user_id"]),
         (lambda a: f"/{a}", "/any", ["a"]),
     ],
 )

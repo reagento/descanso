@@ -1,7 +1,4 @@
-from inspect import getcallargs
-from typing import (
-    Any,
-)
+from typing import Any
 
 from descanso.client import (
     AsyncClient,
@@ -13,6 +10,7 @@ from descanso.client import (
 from descanso.method_pipeline import MethodPipeline
 from descanso.request import HttpRequest
 from descanso.response import HttpResponse
+from .argument_binder import ArgumentBinder
 
 
 def make_request(
@@ -120,40 +118,52 @@ def need_response_body(
 
 
 class BoundSyncMethod:
-    __slots__ = ("_client", "_pipeline")
+    __slots__ = ("_binder", "_client", "_pipeline")
 
-    def __init__(self, pipeline: MethodPipeline, client: SyncClient) -> None:
+    def __init__(
+        self,
+        pipeline: MethodPipeline,
+        client: SyncClient,
+        binder: ArgumentBinder,
+    ) -> None:
         self._pipeline = pipeline
         self._client = client
+        self._binder = binder
 
-    def __call__(self, *args, **kwargs):
-        args = getcallargs(self._pipeline.func, self._client, *args, **kwargs)
-        request = make_request(self._client, self._pipeline, args)
+    def __call__(self, *args: object, **kwargs: object) -> object:
+        arguments = self._binder.bind((self._client, *args), kwargs)
+        request = make_request(self._client, self._pipeline, arguments)
         with self._client.send_request(request) as response:
             return make_response_sync(
                 self._client,
                 self._pipeline,
                 request,
                 response,
-                args,
+                arguments,
             )
 
 
 class BoundAsyncMethod:
-    __slots__ = ("_client", "_pipeline")
+    __slots__ = ("_binder", "_client", "_pipeline")
 
-    def __init__(self, pipeline: MethodPipeline, client: AsyncClient) -> None:
+    def __init__(
+        self,
+        pipeline: MethodPipeline,
+        client: AsyncClient,
+        binder: ArgumentBinder,
+    ) -> None:
         self._pipeline = pipeline
         self._client = client
+        self._binder = binder
 
-    async def __call__(self, *args, **kwargs):
-        args = getcallargs(self._pipeline.func, self._client, *args, **kwargs)
-        request = make_request(self._client, self._pipeline, args)
+    async def __call__(self, *args: object, **kwargs: object) -> object:
+        arguments = self._binder.bind((self._client, *args), kwargs)
+        request = make_request(self._client, self._pipeline, arguments)
         async with self._client.asend_request(request) as response:
             return await make_response_async(
                 self._client,
                 self._pipeline,
                 request,
                 response,
-                args,
+                arguments,
             )

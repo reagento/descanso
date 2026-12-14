@@ -1,11 +1,14 @@
+from http import HTTPStatus
 from typing import Any
 
 import pytest
 import pytest_asyncio
 import requests
+from requests_mock import Adapter
 
 from descanso import JsonRPCBuilder, JsonRPCError, RestBuilder
-from descanso.http.requests import RequestsClient
+from descanso.http.requests import RequestsClient, RequestsResponseWrapper
+from descanso.request import HttpRequest
 from .data import req_resp
 
 
@@ -22,6 +25,17 @@ def test_requests(client, req, expected_resp):
         assert resp == expected_resp
 
 
+def test_request_sent_once_on_entry(client: RequestsClient) -> None:
+    request = HttpRequest()
+    context = client.send_request(request)
+    request.url = "/conflict"
+    with context as response:
+        assert response.status_code == HTTPStatus.CONFLICT
+
+    with pytest.raises(RuntimeError), context:
+        pass
+
+
 def test_rest_requests(server_addr):
     rest = RestBuilder()
 
@@ -32,6 +46,49 @@ def test_rest_requests(server_addr):
     client = Client(server_addr, requests.Session())
     resp = client.do_get({"x": 1})
     assert resp == {"y": 2}
+
+
+def test_rest_request_with_default_and_keyword_only_arguments():
+    rest = RestBuilder()
+
+    class Client(RequestsClient):
+        @rest.get("/items/{item_id}")
+        def get_item(
+            self,
+            item_id: int,
+            /,
+            locale: str = "en",
+            *,
+            limit: int,
+        ) -> dict[str, int]: ...
+
+    adapter = Adapter()
+    adapter.register_uri(
+        "GET",
+        "https://example.test/items/42?locale=en&limit=2",
+        complete_qs=True,
+        json={"id": 42},
+    )
+    with requests.Session() as session:
+        session.mount("https://example.test/", adapter)
+        client = Client("https://example.test", session)
+        assert client.get_item(42, limit=2) == {"id": 42}
+        with pytest.raises(TypeError):
+            client.get_item(42)
+
+
+def test_raw_header_preserves_transport_value() -> None:
+    raw_response = requests.Response()
+    value = 'text/plain;  charset="utf-8"'
+    raw_response.headers["Content-Type"] = value
+    response = RequestsResponseWrapper(raw_response)
+
+    assert response.get_raw_header("content-type") == value
+    assert response.get_raw_header("Missing") is None
+    assert response.get_raw_header("Missing", "fallback") == "fallback"
+
+    response.headers["Content-Type"] = "application/json"
+    assert response.get_raw_header("Content-Type") == value
 
 
 def test_jsonrpc_requests(server_addr):

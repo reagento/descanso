@@ -3,8 +3,10 @@ import json
 import re
 import string
 from collections.abc import Callable, Iterator, Sequence
+from functools import partial
 from inspect import getfullargspec
-from typing import Any, get_type_hints
+from operator import itemgetter
+from typing import Any, TypeVar, get_type_hints
 
 from kiss_headers import BasicAuthorization
 
@@ -34,13 +36,33 @@ def get_params_from_string(template: str) -> list[str]:
 
 
 def get_params_from_callable(
-    template: Callable[..., Any],
+    template: Callable[..., object],
 ) -> list[str]:
-    url_template_func_arg_spec = getfullargspec(template)
-    return url_template_func_arg_spec.args
+    return getfullargspec(template).args
 
 
-DataTemplate = Callable[..., Any] | str | None
+DataTemplate = Callable[..., object] | str | None
+_T = TypeVar("_T")
+_ValueGetter = Callable[[dict[str, object]], _T]
+
+
+def _call_template(
+    template: Callable[..., _T],
+    names: Sequence[str],
+    data: dict[str, object],
+) -> _T:
+    if not names:
+        return template()
+    return template(**{name: data[name] for name in names if name in data})
+
+
+def _prepare_template(
+    template: Callable[..., _T] | str,
+) -> tuple[_ValueGetter[_T | str], list[str]]:
+    if isinstance(template, str):
+        return template.format_map, get_params_from_string(template)
+    names = get_params_from_callable(template)
+    return partial(_call_template, template, names), names
 
 
 class DestTransformer(BaseRequestTransformer):
@@ -53,18 +75,16 @@ class DestTransformer(BaseRequestTransformer):
     ) -> None:
         self.name_out = name_out
         self.dest = dest
+        self._request_field = dest.value
         self.original_template = template
         self.type_hint = self._resolve_type_hint(type_hint, template)
 
+        self._get_value: _ValueGetter[object]
         if template is None:
-            self.template = lambda **kwargs: kwargs[name_out]
+            self._get_value = itemgetter(name_out)
             self.args = [name_out]
-        elif isinstance(template, str):
-            self.template = template.format
-            self.args = get_params_from_string(template)
         else:
-            self.template = template
-            self.args = get_params_from_callable(template)
+            self._get_value, self.args = _prepare_template(template)
 
     def transform_fields(
         self,
@@ -92,13 +112,10 @@ class DestTransformer(BaseRequestTransformer):
         request: HttpRequest,
         fields_in: Sequence[FieldIn],
         fields_out: Sequence[FieldOut],
-        data: dict[str, Any],
+        data: dict[str, object],
     ) -> HttpRequest:
-        request_field = getattr(request, self.dest.value)
-        value = self.template(
-            **{k: v for k, v in data.items() if k in self.args},
-        )
-        request_field.append((self.name_out, value))
+        request_field = getattr(request, self._request_field)
+        request_field.append((self.name_out, self._get_value(data)))
         return request
 
     def _resolve_type_hint(
@@ -110,7 +127,7 @@ class DestTransformer(BaseRequestTransformer):
             return type_hint
         if isinstance(template, str):
             return str
-        if isinstance(template, Callable):
+        if callable(template):
             return get_type_hints(template).get("return", Any)
         return Any
 
@@ -144,12 +161,9 @@ class Header(DestTransformer):
         request: HttpRequest,
         fields_in: Sequence[FieldIn],
         fields_out: Sequence[FieldOut],
-        data: dict[str, Any],
+        data: dict[str, object],
     ) -> HttpRequest:
-        value = self.template(
-            **{k: v for k, v in data.items() if k in self.args},
-        )
-        request.headers[self.name_out] = str(value)
+        request.headers[self.name_out] = str(self._get_value(data))
         return request
 
 
@@ -158,25 +172,14 @@ class BasicAuth(BaseRequestTransformer):
 
     def __init__(
         self,
-        login_template: Callable[..., Any] | str,
-        password_template: Callable[..., Any] | str,
+        login_template: Callable[..., object] | str,
+        password_template: Callable[..., object] | str,
     ) -> None:
-        # Prepare templates (string.format or callable)
-        if isinstance(login_template, str):
-            self._login_template_func = login_template.format
-            self._login_args = get_params_from_string(login_template)
-        else:
-            self._login_template_func = login_template
-            self._login_args = get_params_from_callable(login_template)
-
-        if isinstance(password_template, str):
-            self._password_template_func = password_template.format
-            self._password_args = get_params_from_string(password_template)
-        else:
-            self._password_template_func = password_template
-            self._password_args = get_params_from_callable(password_template)
-
-        self.args = set(self._login_args + self._password_args)
+        self._get_login, login_args = _prepare_template(login_template)
+        self._get_password, password_args = _prepare_template(
+            password_template,
+        )
+        self.args = set(login_args + password_args)
 
     @classmethod
     def from_credentials(cls, login: Any, password: Any) -> "BasicAuth":
@@ -206,17 +209,11 @@ class BasicAuth(BaseRequestTransformer):
         request: HttpRequest,
         fields_in: Sequence[FieldIn],
         fields_out: Sequence[FieldOut],
-        data: dict[str, Any],
+        data: dict[str, object],
     ) -> HttpRequest:
-        username = self._login_template_func(
-            **{k: v for k, v in data.items() if k in self._login_args},
-        )
-        password = self._password_template_func(
-            **{k: v for k, v in data.items() if k in self._password_args},
-        )
         auth = BasicAuthorization(
-            str(username),
-            str(password),
+            str(self._get_login(data)),
+            str(self._get_password(data)),
             charset="utf-8",
         )
         request.headers += auth
@@ -313,19 +310,14 @@ class QueryMask(BaseRequestTransformer):
 
 
 class Url(BaseRequestTransformer):
-    def __init__(self, template: Callable | str):
+    def __init__(self, template: Callable[..., str] | str) -> None:
         self._field_out = FieldOut(
             name=None,
             dest=FieldDestination.URL,
             type_hint=str,
         )
         self.original_template = template
-        if isinstance(template, str):
-            self.template = template.format
-            self.args = get_params_from_string(template)
-        else:
-            self.template = template
-            self.args = get_params_from_callable(template)
+        self._get_url, self.args = _prepare_template(template)
 
     def transform_fields(
         self,
@@ -344,11 +336,9 @@ class Url(BaseRequestTransformer):
         request: HttpRequest,
         fields_in: Sequence[FieldIn],
         fields_out: Sequence[FieldOut],
-        data: dict[str, Any],
+        data: dict[str, object],
     ) -> HttpRequest:
-        request.url = self.template(
-            **{k: v for k, v in data.items() if k in self.args},
-        )
+        request.url = self._get_url(data)
         return request
 
     def __repr__(self):
@@ -681,27 +671,26 @@ class FormQuery(BaseRequestTransformer):
         request: HttpRequest,
         fields_in: Sequence[FieldIn],
         fields_out: Sequence[FieldOut],
-        data: dict[str, Any],
+        data: dict[str, object],
     ) -> HttpRequest:
-        new_params = []
-        for name, value in request.query_params:
-            new_params.extend(self._dump(name, value))
+        new_params: list[KeyValue[str]] = []
+        for pair in request.query_params:
+            name, value = pair
+            if value is None:
+                continue
+            if type(value) is str:
+                new_params.append(pair)
+            elif isinstance(value, list):
+                for item in value:
+                    new_params.append((f"{name}", str(item)))
+            elif isinstance(value, dict):
+                for key, item in value.items():
+                    if item is not None:
+                        new_params.append((f"{key}", str(item)))
+            else:
+                new_params.append((name, str(value)))
         request.query_params = new_params
         return request
-
-    def _dump(self, name: str, value: Any) -> Iterator[KeyValue[str]]:
-        if value is None:
-            return
-        if isinstance(value, list):
-            for single_value in value:
-                yield f"{name}", str(single_value)
-        elif isinstance(value, dict):
-            for key, single_value in value.items():
-                if single_value is None:
-                    continue
-                yield f"{key}", str(single_value)
-        else:
-            yield name, str(value)
 
     def __repr__(self):
         return f"{self.__class__.__name__}()"

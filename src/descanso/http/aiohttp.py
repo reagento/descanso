@@ -1,9 +1,7 @@
-import urllib.parse
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 
 from aiohttp import ClientResponse, ClientSession, FormData
-from kiss_headers import parse_it
 
 from descanso.client import (
     AsyncClient,
@@ -11,15 +9,16 @@ from descanso.client import (
 )
 from descanso.request import HttpRequest, RequestTransformer
 from descanso.response import ResponseTransformer
-from .utils import ensure_trailing_slash
+from .utils import make_url_resolver
 
 
 class AiohttpResponseWrapper(AsyncResponseWrapper):
     def __init__(self, response: ClientResponse) -> None:
-        self.status_code = response.status
-        self.status_text = response.reason
-        self.body = None
-        self.headers = parse_it(response.headers)
+        super().__init__(
+            status_code=response.status,
+            status_text=response.reason,
+            raw_headers=response.headers,
+        )
         self._raw_response = response
 
     async def aload_body(self) -> None:
@@ -36,7 +35,7 @@ class AiohttpClient(AsyncClient):
         super().__init__(
             transformers=transformers,
         )
-        self._base_url = ensure_trailing_slash(base_url)
+        self._resolve_url = make_url_resolver(base_url)
         self._session = session
 
     @asynccontextmanager
@@ -57,7 +56,7 @@ class AiohttpClient(AsyncClient):
 
         async with self._session.request(
             method=request.method,
-            url=urllib.parse.urljoin(self._base_url, request.url),
+            url=self._resolve_url(request.url),
             headers=request.headers,
             data=data,
             params=[(k, v) for k, v in request.query_params if v is not None],

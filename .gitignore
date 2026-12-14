@@ -9,6 +9,9 @@ __pycache__/
 /dist
 /build
 /src/descanso/_version.py
+/benchmarks/results.json
+/benchmarks/report.md
+
 
 # well known common utilities
 .idea/

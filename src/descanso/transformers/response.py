@@ -10,16 +10,6 @@ from descanso.request import HttpRequest, get_last_extra
 from descanso.response import BaseResponseTransformer, HttpResponse
 
 
-def _keep_response(response: HttpResponse) -> HttpResponse:
-    return HttpResponse(
-        url=response.url,
-        status_code=response.status_code,
-        status_text=response.status_text,
-        headers=response.headers,
-        body=response,
-    )
-
-
 class BodyModelLoad(BaseResponseTransformer):
     """Omit the type hint to use the method's return annotation.
 
@@ -53,7 +43,7 @@ class BodyModelLoad(BaseResponseTransformer):
         if type_hint is ...:
             type_hint = spec.result_type
             if type_hint is HttpResponse:
-                return _keep_response(response)
+                return response.as_body()
             if type_hint is Any or type_hint is object:
                 return response
 
@@ -164,7 +154,7 @@ class KeepResponse(BaseResponseTransformer):
         request: HttpRequest,
         response: HttpResponse,
     ) -> HttpResponse:
-        return _keep_response(response)
+        return response.as_body()
 
     def __repr__(self):
         return f"{self.__class__.__name__}(need_body={self._need_body})"

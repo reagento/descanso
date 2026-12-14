@@ -9,7 +9,9 @@ from typing import (
 )
 
 from descanso.client import AsyncClient, SyncClient
+from descanso.method_pipeline import MethodPipeline
 from descanso.method_spec import MethodSpec
+from .argument_binder import ArgumentBinder
 from .bound_method import BoundAsyncMethod, BoundSyncMethod
 
 _MethodResultT = TypeVar("_MethodResultT")
@@ -19,9 +21,13 @@ _MethodParamSpec = ParamSpec("_MethodParamSpec")
 class MethodBinder(Generic[_MethodParamSpec, _MethodResultT]):
     def __init__(
         self,
-        spec: MethodSpec[Concatenate[Any, _MethodParamSpec], _MethodResultT],
+        spec: MethodPipeline[
+            Concatenate[object, _MethodParamSpec],
+            _MethodResultT,
+        ],
     ) -> None:
         self._spec = spec
+        self._binder = ArgumentBinder.from_callable(spec.func)
 
     @property
     def spec(
@@ -58,8 +64,8 @@ class MethodBinder(Generic[_MethodParamSpec, _MethodResultT]):
         if instance is None:
             return self
         elif isinstance(instance, SyncClient):
-            return BoundSyncMethod(self._spec, instance)
+            return BoundSyncMethod(self._spec, instance, self._binder)
         elif isinstance(instance, AsyncClient):
-            return BoundAsyncMethod(self._spec, instance)
+            return BoundAsyncMethod(self._spec, instance, self._binder)
         else:
             raise TypeError

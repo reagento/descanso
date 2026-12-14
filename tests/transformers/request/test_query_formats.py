@@ -18,10 +18,16 @@ def fields_in():
 @pytest.mark.parametrize(
     ("transformer", "expected_params"),
     [
-        (DeepObjectQuery(), [("x[]", "1"), ("x[]", "2")]),
-        (FormQuery(), [("x", "1"), ("x", "2")]),
-        (DelimiterQuery(), [("x", "1,2")]),
-        (DelimiterQuery("|"), [("x", "1|2")]),
+        (
+            DeepObjectQuery(),
+            [("x", "first"), ("offset", "0"), ("x[]", "1"), ("x[]", "2")],
+        ),
+        (
+            FormQuery(),
+            [("x", "first"), ("offset", "0"), ("x", "1"), ("x", "2")],
+        ),
+        (DelimiterQuery(), [("x", "first"), ("offset", 0), ("x", "1,2")]),
+        (DelimiterQuery("|"), [("x", "first"), ("offset", 0), ("x", "1|2")]),
     ],
 )
 def test_list(spec, transformer, expected_params, fields_in):
@@ -30,6 +36,8 @@ def test_list(spec, transformer, expected_params, fields_in):
     assert consumed_fields(fields_in, transformer) == []
     request = HttpRequest(
         query_params=[
+            ("x", "first"),
+            ("offset", 0),
             ("x", [1, 2]),
         ],
     )
@@ -46,10 +54,10 @@ def test_list(spec, transformer, expected_params, fields_in):
 @pytest.mark.parametrize(
     ("transformer", "expected_params"),
     [
-        (DeepObjectQuery(), [("x[a]", "1"), ("x[b]", "2")]),
-        (FormQuery(), [("a", "1"), ("b", "2")]),
-        (DelimiterQuery(), [("x", "a,1,b,2")]),
-        (DelimiterQuery("|"), [("x", "a|1|b|2")]),
+        (DeepObjectQuery(), [("x[a]", "1"), ("x[b]", "False")]),
+        (FormQuery(), [("a", "1"), ("b", "False")]),
+        (DelimiterQuery(), [("page", None), ("x", "a,1,b,False")]),
+        (DelimiterQuery("|"), [("page", None), ("x", "a|1|b|False")]),
     ],
 )
 def test_dict(spec, transformer, expected_params, fields_in):
@@ -58,7 +66,8 @@ def test_dict(spec, transformer, expected_params, fields_in):
     assert consumed_fields(fields_in, transformer) == []
     request = HttpRequest(
         query_params=[
-            ("x", {"a": 1, "b": 2, "c": None}),
+            ("page", None),
+            ("x", {"a": 1, "b": False, "c": None}),
         ],
     )
     request = transformer.transform_request(
