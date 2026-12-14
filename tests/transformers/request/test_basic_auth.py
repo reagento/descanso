@@ -7,6 +7,7 @@ from descanso.fields import (
     FieldIn,
     FieldOut,
 )
+from descanso.method_spec import MethodSpec
 from descanso.request import (
     HttpRequest,
 )
@@ -86,3 +87,18 @@ def test_basic_auth_from_credentials(spec):
         headers=Headers(KissHeader("Authorization", "Basic YXt9OmI=")),
     )
     assert req == expected
+
+
+def test_basic_auth_preserves_existing_authorization(spec: MethodSpec) -> None:
+    transformer = BasicAuth.from_credentials("user", "pass")
+    authorization = "Bearer token"
+    request = HttpRequest(
+        headers=Headers(KissHeader("authorization", authorization)),
+    )
+
+    result = transformer.transform_request(
+        spec, request, [], [], {},
+    )
+
+    expected = Headers(KissHeader("authorization", authorization))
+    assert result.headers == expected

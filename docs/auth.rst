@@ -62,8 +62,11 @@ Basic authentication
 For HTTP Basic authentication, use the :class:`~descanso.transformers.request.BasicAuth` transformer
 to automatically encode credentials and add the ``Authorization`` header.
 
-Use ``BasicAuth.from_credentials()`` on a builder for methods that share fixed credentials.
-For dynamic credentials, provide format string templates or callable templates that extract values from method arguments.
+Use ``BasicAuth.from_credentials()`` on the builder to set shared credentials.
+To override them for one method, pass ``BasicAuth`` to its decorator. The method
+transformer sets ``Authorization`` first, and the builder's transformer keeps
+the existing header. Use format strings or callables to read credentials from
+method arguments.
 
 .. code-block:: python
 
@@ -71,11 +74,10 @@ For dynamic credentials, provide format string templates or callable templates t
     from descanso.http.requests import RequestsClient
     from descanso.transformers.request import BasicAuth
 
-    rest = RestBuilder()
-    service_rest = RestBuilder(BasicAuth.from_credentials("admin", "password"))
+    rest = RestBuilder(BasicAuth.from_credentials("admin", "password"))
 
     class Client(RequestsClient):
-        @service_rest.get("/status")
+        @rest.get("/status")
         def status(self) -> dict[str, object]:
             ...
 
