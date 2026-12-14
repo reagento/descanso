@@ -13,11 +13,13 @@ The format string is evaluated when the request is built, not when the client in
 
 .. code-block:: python
 
-    from descanso import SyncClient
+    from requests import Session
+
+    from descanso.http.requests import RequestsClient
     from descanso.transformers.request import Header
 
-    class ApiClient(SyncClient):
-        def __init__(self, base_url: str, session: Session, token: str):
+    class ApiClient(RequestsClient):
+        def __init__(self, base_url: str, session: Session, token: str) -> None:
             super().__init__(
                 base_url=base_url,
                 session=session,
@@ -35,16 +37,19 @@ override the ``send_request`` or ``asend_request`` method and implement your aut
 
 .. code-block:: python
 
-    from descanso import SyncClient
+    from contextlib import AbstractContextManager
+
+    from descanso.client import SyncResponseWrapper
+    from descanso.http.requests import RequestsClient
     from descanso.request import HttpRequest
 
-    class ApiClient(SyncClient):
+    class ApiClient(RequestsClient):
         def send_request(
             self,
             request: HttpRequest,
         ) -> AbstractContextManager[SyncResponseWrapper]:
             token = self._get_fresh_token()  # custom logic
-            request.headers.append(("Authorization", f"Bearer {token}"))
+            request.headers["Authorization"] = f"Bearer {token}"
             return super().send_request(request)
 
         def _get_fresh_token(self) -> str:
@@ -62,13 +67,16 @@ For dynamic credentials, provide format string templates or callable templates t
 
 .. code-block:: python
 
-    from descanso import SyncClient, RestBuilder
+    from requests import Session
+
+    from descanso import RestBuilder
+    from descanso.http.requests import RequestsClient
     from descanso.transformers.request import BasicAuth
 
     rest = RestBuilder()
 
-    class Client(SyncClient):
-        def __init__(self, base_url: str, session: Session):
+    class Client(RequestsClient):
+        def __init__(self, base_url: str, session: Session) -> None:
             super().__init__(
                 base_url=base_url,
                 session=session,
