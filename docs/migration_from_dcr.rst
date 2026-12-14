@@ -78,28 +78,29 @@ Basic usage
 
 
     # descanso
-    from descanso.request_transformers import Query
+    from descanso.transformers.request import Query
 
     class RealClient(RequestsClient):
         @rest.get("/", Query("perPage", "{per_page}"))
         def get_all(self, per_page: int) -> list[Model]: ...
 
 
-5. **Replace** ``body_name`` with ``Body()``. You can do it per method or on the RestBuilder.
+5. **Select the body argument.** Set ``body_name`` on the builder or method
+   decorator to change the default. An explicit ``Body("data")`` takes precedence.
 
 .. code-block:: python
 
     # dataclass-rest
     class RealClient(RequestsClient):
         @post("/", body_name="data")
-        def get_all(self, data: Mode) -> None: ...
+        def get_all(self, data: Model) -> None: ...
 
     # descanso
-    from descanso.request_transformers import Body
+    from descanso.transformers.request import Body
 
     class RealClient(RequestsClient):
-        @post("/", Body("data"))
-        def get_all(self, data: Mode) -> None: ...
+        @rest.post("/", Body("data"))
+        def get_all(self, data: Model) -> None: ...
 
 6. **Replace** ``send_json=False`` with ``request_body_post_dump=None``. You can do it per method or on the RestBuilder.
 
@@ -111,10 +112,8 @@ Basic usage
         def get_all(self, body: str) -> None: ...
 
     # descanso
-    from descanso.transformers.request import Body
-
     class RealClient(RequestsClient):
-        @post("/", request_body_post_dump=None)
+        @rest.post("/", request_body_post_dump=None)
         def get_all(self, body: str) -> None: ...
 
 
@@ -123,21 +122,40 @@ Custom client and method classes
 
 In ``dataclass_rest`` part of request processing was done in Client class while another one is located in BoundMethod. In descanso you have 2 main things:
 
-1. Client contains ``send_request`` or ``asend_request`` method. They send request and return ``SyncResponseWrapper``/``AsyncResponseWrapper`` instance
+1. The client's ``send_request()`` and ``asend_request()`` methods return context managers.
+   Use ``with`` or ``async with`` to get the corresponding response wrapper.
 2. Response Wrapper is an extension to ``HttpResponse`` which allows you to load body during response processing.
+
+.. code-block:: python
+
+    from descanso.request import HttpRequest
+
+    with client.send_request(HttpRequest(method="GET", url="/status")) as response:
+        print(response.status_code)
 
 Earlier you had several reasons to override methods
 
 1. **Authorization**. See :ref:`authorization`
 
-2. **Handling 204**. In descanso body is automatically skipped for responses with codes other than 200, 201, 202.
-You can change it setting ``response_body_pre_load=JsonLoad(codes=(200, 201, 203, 204))``
+2. **Handling 204**. An empty REST response with status 204 returns ``None``
+   by default. Adding 204 to ``JsonLoad`` causes ``JSONDecodeError`` on empty bodies.
 
-3. **Retrieving body for errors**. Set ``error_raiser=ErrorRaiser(need_body=True)``
+3. **Retrieving the raw body for errors**. Set
+   ``error_raiser=ErrorRaiser(need_body=True)`` to read the response body before raising.
 
 
 Handling 4xx and 5xx
 -----------------------------
 
-There is no more ``on_error`` helper in descanso. Instead you can set ``error_raiser`` which is executed before any other ``ResponseTransformer``.
-You can use ``ErrorRaiser()`` customizing expected codes which are treated as errors or create own transformer.
+Use ``error_raiser`` to configure which HTTP statuses raise errors. It runs
+after the decorator's positional response transformers and before
+``response_body_pre_load``. Pass ``JsonLoad(codes=(422,))`` directly to the
+decorator to get parsed JSON in ``ClientError.body``.
+
+.. code-block:: python
+
+    from descanso.transformers.response import JsonLoad
+
+    class RealClient(RequestsClient):
+        @rest.post("/items", JsonLoad(codes=(422,)))
+        def create_item(self, body: dict[str, str]): ...

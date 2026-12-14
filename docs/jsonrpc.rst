@@ -1,17 +1,39 @@
 JSON RPC
 **************************
 
-You can use ``descanso`` to write a JSON RPC client.
+Use ``JsonRPCBuilder`` to decorate the methods of a JSON-RPC client. For
+JSON-compatible arguments and results, a builder with the endpoint URL is enough.
 
-The logic is similar to REST-like case but you need to create
-``JsonRPCBuilder`` instance and use it as a decorator.
+.. code-block:: python
 
+    from descanso import JsonRPCBuilder
+    from descanso.http.requests import RequestsClient
+    from descanso.transformers.request import Header
+
+    jsonrpc = JsonRPCBuilder(url="/endpoint")
+
+    class Client(RequestsClient):
+        @jsonrpc
+        def ping(self) -> str: ...
+
+        @jsonrpc("echo", Header("X-Trace", "{trace_id}"))
+        def echo(self, body: list[int], trace_id: str) -> list[int]: ...
+
+A bare ``@jsonrpc`` uses the Python method name. Pass a string to set the RPC
+method name explicitly. The builder generates a request ID by default.
+
+The single argument left unused by other transformers becomes ``params``. Here,
+``ping()`` omits ``params``, and ``echo([1], "abc")`` sends ``[1]`` as
+``params`` and ``abc`` in the ``X-Trace`` header.
+
+Set ``request_body_dumper`` to serialize request models and
+``response_body_loader`` to convert JSON-RPC results to response models.
 
 .. code-block:: python
 
     from adaptix import Retort
-    from descanso.transformers.request import Query
     from descanso import JsonRPCBuilder
+    from descanso.http.requests import RequestsClient
 
     jsonrpc = JsonRPCBuilder(
         url="/endpoint",
@@ -19,21 +41,17 @@ The logic is similar to REST-like case but you need to create
         response_body_loader=Retort(),
     )
 
-    class Client:
+    class Client(RequestsClient):
         @jsonrpc("methodname")
         def get(self, body: ParamsModel) -> ResultModel:
             ...
 
-It is expected that first parameter of decorator is method name sent in request,
-while the only function parameter is the value of ``params``.
-Request ID is generated automatically.
+By default, HTTP 4xx responses raise ``ClientError`` and 5xx responses raise
+``ServerError``. A parsed response with a mismatched ID raises
+``JsonRPCIdMismatchError``. A JSON-RPC error with a matching ID raises
+``JsonRPCError`` with its code, message and optional data.
 
-In case of error response received, ``JsonRPCError`` with corresponding fields will be raised.
-
-You need to provide ``request_body_dumper`` and ``response_body_loader``
-to convert models to something that can be serialized in json.
-
-Many params except jsonrpc method name can be set both in builder and when applying a decorator
+Builder settings can also be supplied when applying the decorator.
 
 
 API

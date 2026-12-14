@@ -168,7 +168,7 @@ class Header(DestTransformer):
 
 
 class BasicAuth(BaseRequestTransformer):
-    """HTTP Basic Authorization header."""
+    """Supply HTTP Basic credentials when Authorization is absent."""
 
     def __init__(
         self,
@@ -211,6 +211,9 @@ class BasicAuth(BaseRequestTransformer):
         fields_out: Sequence[FieldOut],
         data: dict[str, object],
     ) -> HttpRequest:
+        if "Authorization" in request.headers:
+            return request
+
         auth = BasicAuthorization(
             str(self._get_login(data)),
             str(self._get_password(data)),

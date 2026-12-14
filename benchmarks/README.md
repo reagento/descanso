@@ -1,8 +1,7 @@
 # REST client benchmark
 
-The [benchmark report](report.md) compares synchronous GET calls in descanso
-and four other Python clients. Fake HTTP sessions keep network I/O out of the
-measurements.
+This benchmark compares synchronous GET calls in descanso and four other
+Python clients. Fake HTTP sessions keep network I/O out of the measurements.
 
 ## Run locally
 

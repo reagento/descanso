@@ -23,7 +23,7 @@ For ``requests``
 
     class Client(RequestsClient):
         @rest.get("/")
-        def foo(): ...
+        def foo(self): ...
 
 
 For ``aiohttp``:
@@ -46,7 +46,7 @@ For ``aiohttp``:
 
     class Client(AiohttpClient):
         @rest.get("/")
-        async def foo(): ...
+        async def foo(self): ...
 
 Adding ``async`` in front of function is not obligatory, function method becomes async automatically based on client class
 
@@ -70,11 +70,11 @@ For ``httpx``:
 
     class AsyncClient(AsyncHttpxClient):
         @rest.get("/")
-        async def foo(): ...
+        async def foo(self): ...
 
     class SyncClient(HttpxClient):
         @rest.get("/")
-        def foo(): ...
+        def foo(self): ...
 
 
 Reusing signatures between transports
@@ -95,7 +95,7 @@ Methods will be automatically converted to async if you use async client impleme
 
     class BaseClient:
         @rest.get("/")
-        def foo(): ...
+        def foo(self): ...
 
     class AsyncClient(BaseClient, AiohttpClient):
         pass

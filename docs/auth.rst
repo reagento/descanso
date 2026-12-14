@@ -13,11 +13,13 @@ The format string is evaluated when the request is built, not when the client in
 
 .. code-block:: python
 
-    from descanso import SyncClient
+    from requests import Session
+
+    from descanso.http.requests import RequestsClient
     from descanso.transformers.request import Header
 
-    class ApiClient(SyncClient):
-        def __init__(self, base_url: str, session: Session, token: str):
+    class ApiClient(RequestsClient):
+        def __init__(self, base_url: str, session: Session, token: str) -> None:
             super().__init__(
                 base_url=base_url,
                 session=session,
@@ -35,16 +37,19 @@ override the ``send_request`` or ``asend_request`` method and implement your aut
 
 .. code-block:: python
 
-    from descanso import SyncClient
+    from contextlib import AbstractContextManager
+
+    from descanso.client import SyncResponseWrapper
+    from descanso.http.requests import RequestsClient
     from descanso.request import HttpRequest
 
-    class ApiClient(SyncClient):
+    class ApiClient(RequestsClient):
         def send_request(
             self,
             request: HttpRequest,
         ) -> AbstractContextManager[SyncResponseWrapper]:
             token = self._get_fresh_token()  # custom logic
-            request.headers.append(("Authorization", f"Bearer {token}"))
+            request.headers["Authorization"] = f"Bearer {token}"
             return super().send_request(request)
 
         def _get_fresh_token(self) -> str:
@@ -57,25 +62,24 @@ Basic authentication
 For HTTP Basic authentication, use the :class:`~descanso.transformers.request.BasicAuth` transformer
 to automatically encode credentials and add the ``Authorization`` header.
 
-Use the ``from_credentials`` classmethod for constant username and password values.
-For dynamic credentials, provide format string templates or callable templates that extract values from method arguments.
+Use ``BasicAuth.from_credentials()`` on the builder to set shared credentials.
+To override them for one method, pass ``BasicAuth`` to its decorator. The method
+transformer sets ``Authorization`` first, and the builder's transformer keeps
+the existing header. Use format strings or callables to read credentials from
+method arguments.
 
 .. code-block:: python
 
-    from descanso import SyncClient, RestBuilder
+    from descanso import RestBuilder
+    from descanso.http.requests import RequestsClient
     from descanso.transformers.request import BasicAuth
 
-    rest = RestBuilder()
+    rest = RestBuilder(BasicAuth.from_credentials("admin", "password"))
 
-    class Client(SyncClient):
-        def __init__(self, base_url: str, session: Session):
-            super().__init__(
-                base_url=base_url,
-                session=session,
-                transformers=[
-                    BasicAuth.from_credentials("admin", "password")
-                ]
-            )
+    class Client(RequestsClient):
+        @rest.get("/status")
+        def status(self) -> dict[str, object]:
+            ...
 
         @rest.post(
             "/login",
