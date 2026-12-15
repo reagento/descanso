@@ -71,10 +71,12 @@ class RealClient(RequestsClient):
 ```
 
 **Step 6.** Declare methods using `rest.get`/`rest.post`/`rest.delete`/`rest.patch`/`rest.put` decorators. You can override RestBuilder params if needed. 
-Type hints are required. Body of method is ignored.
+Type hints are optional and guide model conversion. The method body is ignored.
 
-Use any method arguments to format URL.
-`body` argument is sent as request body with json. Other arguments, not used in the URL are passed as query parameters.
+Use method arguments to format the URL. The default builder looks for an unused
+argument named `body` and sends it as JSON. Automatic query parameters come from
+arguments left after URL formatting, body selection, and transformers configured
+on the method or builder, such as `Header`, `File`, or `Extra`.
 
 ```python
 from descanso.http.requests import RequestsClient
@@ -106,13 +108,43 @@ client = RealClient(
     base_url="https://example.com/api",
     session=Session()
 )
-client.get_todo(5)
+client.get_todo("5")
 ```
 
 ## Asyncio
 
-To use async client instead of sync:
+Install `aiohttp` to use the async transport.
 
-1. Install `aiohttp` (instead of `requests`)
-2. Change `descanso.http.requests.RequestsClient` to `descanso.http.aiohttp.AiohttpClient`
-3. All methods will be async, but you can add `async` keyword to make it more verbose
+```bash
+pip install aiohttp
+```
+
+Reuse the `Todo` model and `rest` builder from above. Use `AiohttpClient` with
+an `aiohttp.ClientSession` and await the method call. Decorated methods can be
+declared with either `def` or `async def`.
+
+```python
+import asyncio
+
+from aiohttp import ClientSession
+
+from descanso.http.aiohttp import AiohttpClient
+
+
+class RealAsyncClient(AiohttpClient):
+    @rest.get("todos/{id}")
+    async def get_todo(self, id: str) -> Todo:
+        ...
+
+
+async def main() -> None:
+    async with ClientSession() as session:
+        client = RealAsyncClient(
+            base_url="https://example.com/api",
+            session=session,
+        )
+        print(await client.get_todo("5"))
+
+
+asyncio.run(main())
+```

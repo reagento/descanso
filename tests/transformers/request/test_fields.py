@@ -4,38 +4,53 @@ import pytest
 from kiss_headers import Header as KissHeader
 from kiss_headers import Headers
 
-from descanso.request import (
+from descanso.fields import (
     FieldDestination,
     FieldIn,
     FieldOut,
+)
+from descanso.request import (
     FileData,
     HttpRequest,
 )
-from descanso.request_transformers import (
+from descanso.transformers.request import (
     Body,
     Extra,
     File,
     Header,
     Method,
     Query,
+    QueryMask,
     Skip,
     Url,
 )
-from tests.request_transformers.utills import consumed_fields
+from .utils import consumed_fields
 
 
-def query_int(i: int) -> int:
-    return i + 1
+def query_int(i: int, step: int = 1) -> int:
+    return i + step
 
 
 @pytest.fixture
 def fields_in():
-    return [FieldIn("i", int), FieldIn("s", str), FieldIn("a", Any)]
+    return [
+        FieldIn("i", int),
+        FieldIn("s", str),
+        FieldIn("a", Any),
+        FieldIn("user_id", int),
+        FieldIn("first_name", str),
+    ]
 
 
 @pytest.fixture
 def data_in():
-    return {"i": 1, "s": "hello", "a": "any"}
+    return {
+        "i": 1,
+        "s": "hello",
+        "a": "any",
+        "user_id": 123,
+        "first_name": "John",
+    }
 
 
 @pytest.mark.parametrize(
@@ -61,12 +76,13 @@ def data_in():
         ),
     ],
 )
-def test_body(transformer, consumed, body, out, fields_in, data_in):
-    fields_out = transformer.transform_fields(fields_in)
+def test_body(spec, transformer, consumed, body, out, fields_in, data_in):
+    fields_out = transformer.transform_fields(spec, fields_in, [])
     assert str(transformer)
     assert consumed_fields(fields_in, transformer) == consumed
     assert fields_out == out
     req = transformer.transform_request(
+        spec,
         HttpRequest(),
         fields_in,
         fields_out,
@@ -104,12 +120,13 @@ def test_body(transformer, consumed, body, out, fields_in, data_in):
         ),
     ],
 )
-def test_extra(transformer, consumed, extras, out, fields_in, data_in):
-    fields_out = transformer.transform_fields(fields_in)
+def test_extra(spec, transformer, consumed, extras, out, fields_in, data_in):
+    fields_out = transformer.transform_fields(spec, fields_in, [])
     assert str(transformer)
     assert consumed_fields(fields_in, transformer) == consumed
     assert fields_out == out
     req = transformer.transform_request(
+        spec,
         HttpRequest(),
         fields_in,
         fields_out,
@@ -147,12 +164,13 @@ def test_extra(transformer, consumed, extras, out, fields_in, data_in):
         ),
     ],
 )
-def test_header(transformer, consumed, headers, out, fields_in, data_in):
-    fields_out = transformer.transform_fields(fields_in)
+def test_header(spec, transformer, consumed, headers, out, fields_in, data_in):
+    fields_out = transformer.transform_fields(spec, fields_in, [])
     assert str(transformer)
     assert consumed_fields(fields_in, transformer) == consumed
     assert fields_out == out
     req = transformer.transform_request(
+        spec,
         HttpRequest(),
         fields_in,
         fields_out,
@@ -190,12 +208,73 @@ def test_header(transformer, consumed, headers, out, fields_in, data_in):
         ),
     ],
 )
-def test_query(transformer, consumed, params, out, fields_in, data_in):
-    fields_out = transformer.transform_fields(fields_in)
+def test_query(spec, transformer, consumed, params, out, fields_in, data_in):
+    fields_out = transformer.transform_fields(spec, fields_in, [])
     assert str(transformer)
     assert consumed_fields(fields_in, transformer) == consumed
     assert fields_out == out
     req = transformer.transform_request(
+        spec,
+        HttpRequest(),
+        fields_in,
+        fields_out,
+        data_in,
+    )
+    assert req == HttpRequest(query_params=params)
+
+
+def snake_to_camel(u: str) -> str:
+    s = u.split("_")
+    return s[0] + "".join(x.title() for x in s[1:])
+
+
+@pytest.mark.parametrize(
+    ("transformer", "consumed", "params", "out"),
+    [
+        (
+            QueryMask(snake_to_camel, "user_id|first_name"),
+            ["user_id", "first_name"],
+            [("userId", 123), ("firstName", "John")],
+            [
+                FieldOut("userId", FieldDestination.QUERY, int),
+                FieldOut("firstName", FieldDestination.QUERY, str),
+            ],
+        ),
+        (
+            QueryMask(lambda n: n.upper()),
+            ["i", "s", "a", "user_id", "first_name"],
+            [
+                ("I", 1),
+                ("S", "hello"),
+                ("A", "any"),
+                ("USER_ID", 123),
+                ("FIRST_NAME", "John"),
+            ],
+            [
+                FieldOut("I", FieldDestination.QUERY, int),
+                FieldOut("S", FieldDestination.QUERY, str),
+                FieldOut("A", FieldDestination.QUERY, Any),
+                FieldOut("USER_ID", FieldDestination.QUERY, int),
+                FieldOut("FIRST_NAME", FieldDestination.QUERY, str),
+            ],
+        ),
+    ],
+)
+def test_query_mask(
+    spec,
+    transformer,
+    consumed,
+    params,
+    out,
+    fields_in,
+    data_in,
+):
+    fields_out = transformer.transform_fields(spec, fields_in, [])
+    assert str(transformer)
+    assert consumed_fields(fields_in, transformer) == consumed
+    assert fields_out == out
+    req = transformer.transform_request(
+        spec,
         HttpRequest(),
         fields_in,
         fields_out,
@@ -219,12 +298,13 @@ def test_query(transformer, consumed, params, out, fields_in, data_in):
         ),
     ],
 )
-def test_skip(transformer, consumed, out, fields_in, data_in):
-    fields_out = transformer.transform_fields(fields_in)
+def test_skip(spec, transformer, consumed, out, fields_in, data_in):
+    fields_out = transformer.transform_fields(spec, fields_in, [])
     assert str(transformer)
     assert consumed_fields(fields_in, transformer) == consumed
     assert fields_out == out
     req = transformer.transform_request(
+        spec,
         HttpRequest(),
         fields_in,
         fields_out,
@@ -238,16 +318,18 @@ def test_skip(transformer, consumed, out, fields_in, data_in):
     [
         ("/", "/", []),
         ("/{i}/{s}", "/1/hello", ["i", "s"]),
+        ("/{{v}}/{user_id:04d}/{s[0]}", "/{v}/0123/h", ["s", "user_id"]),
         (lambda a: f"/{a}", "/any", ["a"]),
     ],
 )
-def test_url(template, url, consumed, fields_in, data_in):
+def test_url(spec, template, url, consumed, fields_in, data_in):
     transformer = Url(template)
-    fields_out = transformer.transform_fields(fields_in)
+    fields_out = transformer.transform_fields(spec, fields_in, [])
     assert str(transformer)
     assert consumed_fields(fields_in, transformer) == consumed
     assert fields_out == [FieldOut(None, FieldDestination.URL, str)]
     req = transformer.transform_request(
+        spec,
         HttpRequest(),
         fields_in,
         fields_out,
@@ -299,12 +381,13 @@ def test_url(template, url, consumed, fields_in, data_in):
         ),
     ],
 )
-def test_file(transformer, consumed, files, out, fields_in, data_in):
-    fields_out = transformer.transform_fields(fields_in)
+def test_file(spec, transformer, consumed, files, out, fields_in, data_in):
+    fields_out = transformer.transform_fields(spec, fields_in, [])
     assert str(transformer)
     assert consumed_fields(fields_in, transformer) == consumed
     assert fields_out == out
     req = transformer.transform_request(
+        spec,
         HttpRequest(),
         fields_in,
         fields_out,
@@ -313,12 +396,12 @@ def test_file(transformer, consumed, files, out, fields_in, data_in):
     assert req == HttpRequest(files=files)
 
 
-def test_pipe(fields_in, data_in):
+def test_pipe(spec, fields_in, data_in):
     query_transformer = Query("i")
     query_transformer2 = Query("s")
     body_transformer = Body("i")
     transformer = query_transformer | query_transformer2 | body_transformer
-    fields_out = transformer.transform_fields(fields_in)
+    fields_out = transformer.transform_fields(spec, fields_in, [])
     assert str(transformer)
     assert fields_out == [
         FieldOut("i", FieldDestination.QUERY, int),
@@ -329,6 +412,7 @@ def test_pipe(fields_in, data_in):
     assert consumed_fields(fields_in, query_transformer2) == ["s"]
     assert consumed_fields(fields_in, body_transformer) == ["i"]
     req = transformer.transform_request(
+        spec,
         HttpRequest(),
         fields_in,
         fields_out,
@@ -343,13 +427,14 @@ def test_pipe(fields_in, data_in):
     )
 
 
-def test_method(fields_in, data_in):
+def test_method(spec, fields_in, data_in):
     transformer = Method("GET")
-    fields_out = transformer.transform_fields(fields_in)
+    fields_out = transformer.transform_fields(spec, fields_in, [])
     assert str(transformer)
     assert consumed_fields(fields_in, transformer) == []
     assert fields_out == []
     req = transformer.transform_request(
+        spec,
         HttpRequest(),
         fields_in,
         fields_out,

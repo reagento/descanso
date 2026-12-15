@@ -16,7 +16,7 @@ Request/response processing is highly customizable, you can even build your own 
             pass
 
     client = Client("http://example.com", Session())
-    todo = client.get(42)
+    todo = client.get_todo(42)
 
 To find out how to use it, follow to :ref:`quickstart`
 

@@ -3,16 +3,23 @@
 Authorization
 ===========================
 
-There are a few approaches to have authorization:
+This section covers different approaches to add authentication to your API requests.
 
-**Static auth data**. Just add transformer corresponding to your logic.
-You can reference ``self`` object to get data.
-Note, that we are not using f-strings here, format string will be evaluated later.
+Static auth data
+----------------------------
+
+For static credentials stored in your client instance, use a transformer with a format string that references the client (``self``).
+The format string is evaluated when the request is built, not when the client instance is created.
 
 .. code-block:: python
 
-    class RequestsClient(SyncClient):
-        def __init__(self, base_url: str, session: Session, token: str):
+    from requests import Session
+
+    from descanso.http.requests import RequestsClient
+    from descanso.transformers.request import Header
+
+    class ApiClient(RequestsClient):
+        def __init__(self, base_url: str, session: Session, token: str) -> None:
             super().__init__(
                 base_url=base_url,
                 session=session,
@@ -22,16 +29,61 @@ Note, that we are not using f-strings here, format string will be evaluated late
             )
             self.token = token
 
-**Dynamic auth data**. You need to redefine ``send_request`` or ``asend_request`` and implement token retrieval logic there.
+Dynamic auth data
+----------------------------
+
+For dynamic credentials that require custom retrieval logic (e.g., token refresh or rotation),
+override the ``send_request`` or ``asend_request`` method and implement your authentication logic there.
 
 .. code-block:: python
 
-    class RequestsClient(RequestsClient):
+    from contextlib import AbstractContextManager
+
+    from descanso.client import SyncResponseWrapper
+    from descanso.http.requests import RequestsClient
+    from descanso.request import HttpRequest
+
+    class ApiClient(RequestsClient):
         def send_request(
             self,
             request: HttpRequest,
         ) -> AbstractContextManager[SyncResponseWrapper]:
-            token = get_token()  # custom logic here
-            request.headers.append(("Authorization", f"Bearer {token}"))
-            super().send_request(request)
+            token = self._get_fresh_token()  # custom logic
+            request.headers["Authorization"] = f"Bearer {token}"
+            return super().send_request(request)
 
+        def _get_fresh_token(self) -> str:
+            # Implement token refresh or retrieval logic here
+            ...
+
+Basic authentication
+----------------------------
+
+For HTTP Basic authentication, use the :class:`~descanso.transformers.request.BasicAuth` transformer
+to automatically encode credentials and add the ``Authorization`` header.
+
+Use ``BasicAuth.from_credentials()`` on the builder to set shared credentials.
+To override them for one method, pass ``BasicAuth`` to its decorator. The method
+transformer sets ``Authorization`` first, and the builder's transformer keeps
+the existing header. Use format strings or callables to read credentials from
+method arguments.
+
+.. code-block:: python
+
+    from descanso import RestBuilder
+    from descanso.http.requests import RequestsClient
+    from descanso.transformers.request import BasicAuth
+
+    rest = RestBuilder(BasicAuth.from_credentials("admin", "password"))
+
+    class Client(RequestsClient):
+        @rest.get("/status")
+        def status(self) -> dict[str, object]:
+            ...
+
+        @rest.post(
+            "/login",
+            BasicAuth("{user}", "{password}"),
+        )
+        def login(self, user: str, password: str):
+            ...

@@ -1,7 +1,7 @@
 import asyncio
 import logging
 from dataclasses import dataclass
-from io import BytesIO
+from io import IOBase
 from typing import Any
 
 import aiohttp
@@ -9,8 +9,8 @@ from adaptix import NameStyle, Retort, name_mapping
 from aiohttp import ClientSession
 
 from descanso.http.aiohttp import AiohttpClient
-from descanso.request_transformers import File
-from descanso.rest_builder import RestBuilder
+from descanso.transformers.request import File
+from descanso import RestBuilder
 
 
 @dataclass
@@ -40,29 +40,35 @@ class RealAsyncClient(AiohttpClient):
     @rest.get("todos/{id}")
     async def get_todo(self, id: str) -> Todo:
         """GET method with path param"""
+        raise NotImplementedError
 
     @rest.get("todos")
     async def list_todos(self, user_id: int | None) -> list[Todo]:
         """GET method with query params"""
+        raise NotImplementedError
 
     @rest.delete("todos/{id}")
     async def delete_todo(self, id: int):
         """DELETE method"""
+        raise NotImplementedError
 
     @rest.post("todos")
     async def create_todo(self, body: Todo) -> Todo:
         """POST method"""
+        raise NotImplementedError
 
     @rest.get("https://httpbin.org/get")
     async def get_httpbin(self) -> Any:
         """Url different from base_url"""
+        raise NotImplementedError
 
     @rest.post(
         "https://httpbin.org/post",
         File("file"),
     )
-    async def upload_image(self, file: BytesIO):
+    async def upload_image(self, file: IOBase) -> Any:
         """Sending binary data"""
+        raise NotImplementedError
 
 
 async def main():
@@ -81,5 +87,5 @@ async def main():
             print(await client.upload_image(f))
 
 
-loop = asyncio.get_event_loop()
+loop = asyncio.new_event_loop()
 loop.run_until_complete(main())

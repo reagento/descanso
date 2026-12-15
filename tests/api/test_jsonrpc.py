@@ -1,12 +1,14 @@
+from dirty_equals import IsList
+
 from descanso import JsonRPCBuilder
-from descanso.jsonrpc import (
+from descanso.api.jsonrpc import (
     JsonRPCErrorRaiser,
     JsonRPCIdGenerator,
     JsonRPCMethod,
     PackJsonRPC,
     UnpackJsonRPC,
 )
-from descanso.request_transformers import (
+from descanso.transformers.request import (
     Body,
     BodyModelDump,
     JsonDump,
@@ -14,7 +16,7 @@ from descanso.request_transformers import (
     Skip,
     Url,
 )
-from descanso.response_transformers import BodyModelLoad, ErrorRaiser, JsonLoad
+from descanso.transformers.response import BodyModelLoad, ErrorRaiser, JsonLoad
 from .test_rest import StubConverter
 from .utils import dirty
 
@@ -47,6 +49,7 @@ def test_url():
         dirty[JsonLoad](),
         dirty[JsonRPCErrorRaiser](),
         dirty[UnpackJsonRPC](),
+        dirty[BodyModelLoad](loader=None),
     ]
 
 
@@ -101,7 +104,7 @@ def test_params():
         response_body_pre_load,
         json_rpc_error_raiser,
         dirty[UnpackJsonRPC](),
-        dirty[BodyModelLoad](type_hint=Model, loader=response_body_loader),
+        dirty[BodyModelLoad](loader=response_body_loader),
     ]
 
 
@@ -129,4 +132,48 @@ def test_override():
         dirty[JsonLoad](),
         dirty[JsonRPCErrorRaiser](),
         dirty[UnpackJsonRPC](),
+        dirty[BodyModelLoad](),
     ]
+
+
+def test_default_jsonrpc_method() -> None:
+    jsonrpc = JsonRPCBuilder(url="/foo")
+
+    class Api:
+        @jsonrpc
+        def do(self, data: int) -> Model: ...
+
+        @jsonrpc()
+        def work(self, data: int) -> Model: ...
+
+    assert Api.do.spec.request_transformers == IsList(
+        dirty[JsonRPCMethod](method="do"),
+        length=...,
+    )
+    assert Api.work.spec.request_transformers == IsList(
+        dirty[JsonRPCMethod](method="work"),
+        length=...,
+    )
+
+
+def test_default_jsonrpc_method_with_transformers_and_params() -> None:
+    jsonrpc = JsonRPCBuilder(url="/foo")
+    req_transformer = Skip("0")
+    res_transformer = ErrorRaiser(codes=[200])
+
+    class Api:
+        @jsonrpc(req_transformer, res_transformer, url="/bar")
+        def do(self, data: int) -> Model: ...
+
+    assert Api.do.spec.request_transformers == IsList(
+        dirty[JsonRPCMethod](method="do"),
+        req_transformer,
+        dirty[Url](original_template="/bar"),
+        check_order=False,
+        length=...,
+    )
+    assert Api.do.spec.response_transformers == IsList(
+        res_transformer,
+        check_order=False,
+        length=...,
+    )

@@ -8,8 +8,8 @@ from adaptix import Chain, Retort, dumper
 from requests import Session
 
 from descanso.http.requests import RequestsClient
-from descanso.request_transformers import Query, DelimiterQuery
-from descanso.rest_builder import RestBuilder
+from descanso.transformers.request import Query, DelimiterQuery
+from descanso import RestBuilder
 
 T = TypeVar("T")
 
@@ -69,6 +69,7 @@ class VkClient(RequestsClient):
     @rest.get("users.get")
     def get_users(self, user_ids: list[str]) -> Response[list[User]]:
         """Get users by their ids"""
+        raise NotImplementedError
 
     @rest.get("users.search")
     def search_users(
@@ -77,6 +78,7 @@ class VkClient(RequestsClient):
             gender: GenderQuery = GenderQuery.ANY,
     ) -> Response[UsersSearchResult]:
         """Search users with pagination"""
+        raise NotImplementedError
 
 
 TOKEN = os.getenv("VK_TOKEN")

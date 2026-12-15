@@ -1,12 +1,15 @@
+from http import HTTPStatus
 from typing import Any
 
 import pytest
 import pytest_asyncio
-from httpx import AsyncClient, Client
+from httpx import AsyncClient, Client, MockTransport, Response
 
-from descanso import RestBuilder
+from descanso import JsonRPCBuilder, JsonRPCError, RestBuilder
 from descanso.http.httpx import AsyncHttpxClient, HttpxClient
-from descanso.jsonrpc import JsonRPCBuilder, JsonRPCError
+from descanso.request import HttpRequest
+from descanso.response import HttpResponse
+from descanso.transformers.response import ErrorRaiser
 from .data import req_resp
 
 
@@ -39,12 +42,38 @@ def test_sync_httpx(sync_client, req, expected_resp):
         assert resp == expected_resp
 
 
+def test_sync_request_sent_once_on_entry(sync_client: HttpxClient) -> None:
+    request = HttpRequest()
+    context = sync_client.send_request(request)
+    request.url = "/conflict"
+    with context as response:
+        assert response.status_code == HTTPStatus.CONFLICT
+
+    with pytest.raises(RuntimeError), context:
+        pass
+
+
 @pytest.mark.parametrize(("req", "expected_resp"), req_resp())
 @pytest.mark.asyncio
 async def test_async_httpx(async_client, req, expected_resp):
     async with async_client.asend_request(req) as resp:
         await resp.aload_body()
         assert resp == expected_resp
+
+
+@pytest.mark.asyncio
+async def test_async_request_sent_once_on_entry(
+    async_client: AsyncHttpxClient,
+) -> None:
+    request = HttpRequest()
+    context = async_client.asend_request(request)
+    request.url = "/conflict"
+    async with context as response:
+        assert response.status_code == HTTPStatus.CONFLICT
+
+    with pytest.raises(RuntimeError):
+        async with context:
+            pass
 
 
 def test_rest_httpx(server_addr, sync_session):
@@ -57,6 +86,27 @@ def test_rest_httpx(server_addr, sync_session):
     client = Client(server_addr, sync_session)
     resp = client.do_get({"x": 1})
     assert resp == {"y": 2}
+
+
+@pytest.mark.parametrize("need_body", [False, True])
+def test_full_response(*, need_body: bool) -> None:
+    class ClientWithHeaders(HttpxClient):
+        @RestBuilder().get("/", response_body_pre_load=None)
+        def fetch(self) -> HttpResponse:
+            raise NotImplementedError
+
+    raw = Response(200, headers={"X-Test": "received"}, content=b"data")
+    with Client(transport=MockTransport(lambda _: raw)) as session:
+        client = ClientWithHeaders(
+            "https://example.test",
+            session,
+            transformers=[ErrorRaiser(need_body=need_body)],
+        )
+        response = client.fetch()
+
+    assert response.body == (b"data" if need_body else None)
+    assert response.get_raw_header("X-Test") == "received"
+    assert str(response.headers["X-Test"]) == "received"
 
 
 @pytest.mark.asyncio

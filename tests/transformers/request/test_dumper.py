@@ -4,19 +4,23 @@ import pytest
 from kiss_headers import Header, Headers
 
 from descanso import Dumper
-from descanso.request import (
+from descanso.fields import (
+    EXTRA_BODY_TYPE,
     FieldDestination,
     FieldIn,
     FieldOut,
+)
+from descanso.method_spec import MethodSpec
+from descanso.request import (
     HttpRequest,
     RequestTransformer,
 )
-from descanso.request_transformers import (
+from descanso.transformers.request import (
     BodyModelDump,
     JsonDump,
     QueryModelDump,
 )
-from tests.request_transformers.utills import consumed_fields
+from .utils import consumed_fields
 
 
 class QueryModel:
@@ -82,6 +86,7 @@ def model_request():
     ],
 )
 def test_body_model_dump(
+    spec,
     fields_in,
     fields_out,
     model_request,
@@ -89,9 +94,10 @@ def test_body_model_dump(
     expected_request: HttpRequest,
 ):
     assert str(transformer)
-    assert transformer.transform_fields(fields_in) == []
+    assert transformer.transform_fields(spec, fields_in, []) == []
     assert consumed_fields(fields_in, transformer) == []
     request = transformer.transform_request(
+        spec,
         model_request,
         fields_in,
         fields_out,
@@ -100,12 +106,25 @@ def test_body_model_dump(
     assert request == expected_request
 
 
-def test_body_json_dump(fields_in, fields_out):
+def test_body_model_dump_uses_extra_type(
+    spec: MethodSpec,
+    fields_out: list[FieldOut],
+    model_request: HttpRequest,
+) -> None:
+    model_request.extras.append((EXTRA_BODY_TYPE, dict))
+    result = BodyModelDump(StubDumper()).transform_request(
+        spec, model_request, [], fields_out, {},
+    )
+    assert result.body == ["stub", "body_value", dict]
+
+
+def test_body_json_dump(spec, fields_in, fields_out):
     transformer = JsonDump()
     assert str(transformer)
-    assert transformer.transform_fields(fields_in) == []
+    assert transformer.transform_fields(spec, fields_in, []) == []
     assert consumed_fields(fields_in, transformer) == []
     request = transformer.transform_request(
+        spec,
         HttpRequest(body={"x": "value"}),
         fields_in,
         fields_out,
