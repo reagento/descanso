@@ -142,7 +142,7 @@ class KeepResponse(BaseResponseTransformer):
     def __init__(self, *, need_body: bool):
         self._need_body = need_body
 
-    def need_body(self, response: HttpResponse) -> bool:
+    def need_response_body(self, response: HttpResponse) -> bool:
         return self._need_body
 
     def transform_response(
