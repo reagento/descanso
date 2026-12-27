@@ -1,3 +1,5 @@
+from collections.abc import Sequence
+from dataclasses import replace
 from http import HTTPStatus
 from typing import Any
 
@@ -7,8 +9,14 @@ import requests
 from requests_mock import Adapter
 
 from descanso import JsonRPCBuilder, JsonRPCError, RestBuilder
+from descanso.fields import FieldIn, FieldOut
 from descanso.http.requests import RequestsClient, RequestsResponseWrapper
-from descanso.request import HttpRequest
+from descanso.method_spec import MethodSpec
+from descanso.request import (
+    BaseRequestTransformer,
+    HttpRequest,
+    RequestTransformer,
+)
 from descanso.transformers.request import Header
 from .data import req_resp
 
@@ -81,6 +89,46 @@ def test_rest_request_with_default_and_keyword_only_arguments() -> None:
         assert client.get_item(42, limit=2) == {"id": 42}
         with pytest.raises(TypeError):
             client.get_item(42)
+
+
+class AddPrefix(BaseRequestTransformer):
+    def transform_request(
+        self,
+        spec: MethodSpec,
+        request: HttpRequest,
+        fields_in: Sequence[FieldIn],
+        fields_out: Sequence[FieldOut],
+        data: dict[str, Any],
+    ) -> HttpRequest:
+        return replace(request, url=f"v2/{request.url}")
+
+
+@pytest.mark.parametrize(
+    ("method_transformers", "client_transformers"),
+    [
+        ([AddPrefix()], []),
+        ([], [AddPrefix()]),
+        ([AddPrefix() | Header("X-Test", "1")], []),
+    ],
+)
+def test_new_request_from_transformer(
+    method_transformers: list[RequestTransformer],
+    client_transformers: list[RequestTransformer],
+) -> None:
+    class Client(RequestsClient):
+        @RestBuilder().get("users", *method_transformers)
+        def get_users(self) -> list[int]: ...
+
+    adapter = Adapter()
+    adapter.register_uri("GET", "https://example.test/v2/users", json=[1])
+    with requests.Session() as session:
+        session.mount("https://example.test/", adapter)
+        client = Client(
+            "https://example.test",
+            session,
+            transformers=client_transformers,
+        )
+        assert client.get_users() == [1]
 
 
 def test_raw_header_preserves_transport_value() -> None:

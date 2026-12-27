@@ -23,7 +23,7 @@ def make_request(
 ) -> HttpRequest:
     request = HttpRequest()
     for transformer in pipeline.request_transformers:
-        transformer.transform_request(
+        request = transformer.transform_request(
             pipeline,
             request,
             pipeline.fields_in,
@@ -31,7 +31,7 @@ def make_request(
             args,
         )
     for transformer in client.request_transformers:
-        transformer.transform_request(
+        request = transformer.transform_request(
             pipeline,
             request,
             pipeline.fields_in,
