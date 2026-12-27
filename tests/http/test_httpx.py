@@ -9,7 +9,7 @@ from descanso import JsonRPCBuilder, JsonRPCError, RestBuilder
 from descanso.http.httpx import AsyncHttpxClient, HttpxClient
 from descanso.request import HttpRequest
 from descanso.response import HttpResponse
-from descanso.transformers.response import ErrorRaiser
+from descanso.transformers.response import ErrorRaiser, KeepResponse
 from .data import req_resp
 
 
@@ -107,6 +107,22 @@ def test_full_response(*, need_body: bool) -> None:
     assert response.body == (b"data" if need_body else None)
     assert response.get_raw_header("X-Test") == "received"
     assert str(response.headers["X-Test"]) == "received"
+
+
+@pytest.mark.parametrize("need_body", [False, True])
+def test_keep_response(*, need_body: bool) -> None:
+    keep = KeepResponse(need_body=need_body)
+
+    class KeepClient(HttpxClient):
+        @RestBuilder().get("/", response_body_pre_load=keep)
+        def fetch(self) -> Any: ...
+
+    raw = Response(200, content=b"data")
+    with Client(transport=MockTransport(lambda _: raw)) as session:
+        response = KeepClient("https://example.test", session).fetch()
+
+    assert response.status_code == HTTPStatus.OK
+    assert response.body == (b"data" if need_body else None)
 
 
 @pytest.mark.asyncio
