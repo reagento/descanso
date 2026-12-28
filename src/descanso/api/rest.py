@@ -204,7 +204,7 @@ class RestBuilder(Decorator):
             pipeline.response_transformers.append(pre_loader)
 
         loader = self.params.get("response_body_loader") or None
-        pipeline.response_transformers.append(BodyModelLoad(loader=loader))
+        pipeline.result_loader = BodyModelLoad(loader=loader)
 
     @overload
     def __call__(

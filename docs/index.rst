@@ -27,6 +27,7 @@ To find out how to use it, follow to :ref:`quickstart`
    quickstart
    configuration
    jsonrpc
+   orm
    auth
    transports
    migration_from_dcr

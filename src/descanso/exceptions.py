@@ -22,3 +22,13 @@ class ClientError(HttpStatusError):
 
 class ServerError(HttpStatusError):
     pass
+
+
+class MissingLoaderError(TypeError):
+    """Method has no response body loader to create the model."""
+
+    def __init__(self, model: type) -> None:
+        self.model = model
+
+    def __str__(self) -> str:
+        return f"No response body loader to create {self.model!r}"

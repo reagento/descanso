@@ -11,6 +11,7 @@ from descanso.method_pipeline import MethodPipeline
 from descanso.request import HttpRequest
 from descanso.response import HttpResponse
 from .call_arguments import CallArgumentsResolver
+from .prepared_response import PreparedResponse
 
 _MethodResultT = TypeVar("_MethodResultT")
 _MethodParamSpec = ParamSpec("_MethodParamSpec")
@@ -47,14 +48,33 @@ def make_response_sync(
     request: HttpRequest,
     response: SyncResponseWrapper,
     args: dict[str, object],
-) -> _MethodResultT:
+    *,
+    load_result: bool = True,
+) -> HttpResponse:
+    """Return the response processed by transformers.
+
+    The body is loaded first if `load_result` is false: prepared data must
+    stay available after the response is released.
+    """
     current: HttpResponse = response
-    loaded = False
+    loaded = not load_result
+    if loaded:
+        response.load_body()
     for transformer in pipeline.response_transformers:
         if not loaded and transformer.need_response_body(current):
             response.load_body()
             loaded = True
         current = transformer.transform_response(
+            pipeline,
+            pipeline.fields_in,
+            pipeline.fields_out,
+            args,
+            request,
+            current,
+        )
+    loader = pipeline.result_loader
+    if load_result and loader is not None:
+        current = loader.transform_response(
             pipeline,
             pipeline.fields_in,
             pipeline.fields_out,
@@ -74,8 +94,7 @@ def make_response_sync(
             request,
             current,
         )
-    result: _MethodResultT = current.body
-    return result
+    return current
 
 
 async def make_response_async(
@@ -84,14 +103,33 @@ async def make_response_async(
     request: HttpRequest,
     response: AsyncResponseWrapper,
     args: dict[str, object],
-) -> _MethodResultT:
+    *,
+    load_result: bool = True,
+) -> HttpResponse:
+    """Return the response processed by transformers.
+
+    The body is loaded first if `load_result` is false: prepared data must
+    stay available after the response is released.
+    """
     current: HttpResponse = response
-    loaded = False
+    loaded = not load_result
+    if loaded:
+        await response.aload_body()
     for transformer in pipeline.response_transformers:
         if not loaded and transformer.need_response_body(current):
             await response.aload_body()
             loaded = True
         current = transformer.transform_response(
+            pipeline,
+            pipeline.fields_in,
+            pipeline.fields_out,
+            args,
+            request,
+            current,
+        )
+    loader = pipeline.result_loader
+    if load_result and loader is not None:
+        current = loader.transform_response(
             pipeline,
             pipeline.fields_in,
             pipeline.fields_out,
@@ -111,8 +149,7 @@ async def make_response_async(
             request,
             current,
         )
-    result: _MethodResultT = current.body
-    return result
+    return current
 
 
 def need_response_body(
@@ -126,6 +163,12 @@ def need_response_body(
 
 
 class BoundSyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
+    """Method of a sync client.
+
+    Call it to get the result. `prepare()` returns decoded data and creates
+    the result later, after the response is released.
+    """
+
     __slots__ = ("_argument_resolver", "_client", "_pipeline")
 
     def __init__(
@@ -141,6 +184,11 @@ class BoundSyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
         self._client = client
         self._argument_resolver = argument_resolver
 
+    @property
+    def result_type(self) -> object:
+        """Declared type of the result."""
+        return self._pipeline.result_type
+
     def __call__(
         self,
         *args: _MethodParamSpec.args,
@@ -152,16 +200,44 @@ class BoundSyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
         )
         request = make_request(self._client, self._pipeline, arguments)
         with self._client.send_request(request) as response:
-            return make_response_sync(
+            result: _MethodResultT = make_response_sync(
                 self._client,
                 self._pipeline,
                 request,
                 response,
                 arguments,
+            ).body
+        return result
+
+    def prepare(
+        self,
+        *args: _MethodParamSpec.args,
+        **kwargs: _MethodParamSpec.kwargs,
+    ) -> PreparedResponse:
+        arguments = self._argument_resolver.resolve(
+            (self._client, *args),
+            kwargs,
+        )
+        request = make_request(self._client, self._pipeline, arguments)
+        with self._client.send_request(request) as response:
+            processed = make_response_sync(
+                self._client,
+                self._pipeline,
+                request,
+                response,
+                arguments,
+                load_result=False,
             )
+        return PreparedResponse(self._pipeline, request, processed, arguments)
 
 
 class BoundAsyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
+    """Method of an async client.
+
+    Await a call to get the result. `prepare()` returns decoded data and
+    creates the result later, after the response is released.
+    """
+
     __slots__ = ("_argument_resolver", "_client", "_pipeline")
 
     def __init__(
@@ -177,6 +253,11 @@ class BoundAsyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
         self._client = client
         self._argument_resolver = argument_resolver
 
+    @property
+    def result_type(self) -> object:
+        """Declared type of the result."""
+        return self._pipeline.result_type
+
     async def __call__(
         self,
         *args: _MethodParamSpec.args,
@@ -188,10 +269,33 @@ class BoundAsyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
         )
         request = make_request(self._client, self._pipeline, arguments)
         async with self._client.asend_request(request) as response:
-            return await make_response_async(
+            processed = await make_response_async(
                 self._client,
                 self._pipeline,
                 request,
                 response,
                 arguments,
             )
+        result: _MethodResultT = processed.body
+        return result
+
+    async def prepare(
+        self,
+        *args: _MethodParamSpec.args,
+        **kwargs: _MethodParamSpec.kwargs,
+    ) -> PreparedResponse:
+        arguments = self._argument_resolver.resolve(
+            (self._client, *args),
+            kwargs,
+        )
+        request = make_request(self._client, self._pipeline, arguments)
+        async with self._client.asend_request(request) as response:
+            processed = await make_response_async(
+                self._client,
+                self._pipeline,
+                request,
+                response,
+                arguments,
+                load_result=False,
+            )
+        return PreparedResponse(self._pipeline, request, processed, arguments)

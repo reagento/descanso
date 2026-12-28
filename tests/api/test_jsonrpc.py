@@ -49,8 +49,8 @@ def test_url():
         dirty[JsonLoad](),
         dirty[JsonRPCErrorRaiser](),
         dirty[UnpackJsonRPC](),
-        dirty[BodyModelLoad](loader=None),
     ]
+    assert Api.do.spec.result_loader == dirty[BodyModelLoad](loader=None)
 
 
 def id_generator():
@@ -104,8 +104,10 @@ def test_params():
         response_body_pre_load,
         json_rpc_error_raiser,
         dirty[UnpackJsonRPC](),
-        dirty[BodyModelLoad](loader=response_body_loader),
     ]
+    assert Api.do.spec.result_loader == dirty[BodyModelLoad](
+        loader=response_body_loader,
+    )
 
 
 def test_override():
@@ -132,8 +134,8 @@ def test_override():
         dirty[JsonLoad](),
         dirty[JsonRPCErrorRaiser](),
         dirty[UnpackJsonRPC](),
-        dirty[BodyModelLoad](),
     ]
+    assert Api.do.spec.result_loader == dirty[BodyModelLoad]()
 
 
 def test_default_jsonrpc_method() -> None:

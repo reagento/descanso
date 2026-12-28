@@ -44,8 +44,8 @@ def test_get_with_query():
     assert Api.do_get.spec.response_transformers == [
         dirty[ErrorRaiser](),
         dirty[JsonLoad](),
-        dirty[BodyModelLoad](loader=None),
     ]
+    assert Api.do_get.spec.result_loader == dirty[BodyModelLoad](loader=None)
 
 
 def test_post_with_url_body():
@@ -67,8 +67,8 @@ def test_post_with_url_body():
     assert Api.do_post.spec.response_transformers == [
         dirty[ErrorRaiser](),
         dirty[JsonLoad](),
-        dirty[BodyModelLoad](),
     ]
+    assert Api.do_post.spec.result_loader == dirty[BodyModelLoad]()
 
 
 def test_methods():
@@ -155,8 +155,10 @@ def test_params():
         resp_additional,
         error_raiser,
         response_body_pre_load,
-        dirty[BodyModelLoad](loader=response_body_loader),
     ]
+    assert Api.do_get.spec.result_loader == dirty[BodyModelLoad](
+        loader=response_body_loader,
+    )
 
 
 def test_override_params():
@@ -175,8 +177,8 @@ def test_override_params():
     assert Api.do_get.spec.response_transformers == [
         error_raiser,
         response_body_pre_load2,
-        dirty[BodyModelLoad](),
     ]
+    assert Api.do_get.spec.result_loader == dirty[BodyModelLoad]()
 
 
 def test_query_mask():

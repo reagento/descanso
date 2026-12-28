@@ -362,7 +362,7 @@ class JsonRPCBuilder:
         spec.response_transformers.append(UnpackJsonRPC())
 
         loader = self.params.get("response_body_loader") or None
-        spec.response_transformers.append(BodyModelLoad(loader=loader))
+        spec.result_loader = BodyModelLoad(loader=loader)
 
     def _add_default_jsonrpc_method(self, pipeline: MethodPipeline) -> None:
         jsonrpc_method_field = next(

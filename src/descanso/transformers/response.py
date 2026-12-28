@@ -1,13 +1,15 @@
 import json
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, TypeVar
 
 from descanso.client import Loader
-from descanso.exceptions import ClientError, ServerError
+from descanso.exceptions import ClientError, MissingLoaderError, ServerError
 from descanso.fields import EXTRA_RESPONSE_TYPE, FieldIn, FieldOut
 from descanso.method_spec import MethodSpec
 from descanso.request import HttpRequest, get_last_extra
 from descanso.response import BaseResponseTransformer, HttpResponse
+
+_T = TypeVar("_T")
 
 
 class BodyModelLoad(BaseResponseTransformer):
@@ -34,12 +36,7 @@ class BodyModelLoad(BaseResponseTransformer):
         response: HttpResponse,
     ) -> HttpResponse:
         loader = self.loader
-        override = (
-            get_last_extra(request, EXTRA_RESPONSE_TYPE, ...)
-            if loader is not None
-            else ...
-        )
-        type_hint = self.type_hint if override is ... else override
+        type_hint = self._requested_type(request)
         if type_hint is ...:
             type_hint = spec.result_type
             if type_hint is HttpResponse:
@@ -50,6 +47,31 @@ class BodyModelLoad(BaseResponseTransformer):
         if loader is not None:
             response.body = loader.load(response.body, type_hint)
         return response
+
+    def result_type(self, spec: MethodSpec, request: HttpRequest) -> object:
+        """Return the type of the result chosen for the request.
+
+        `EXTRA_RESPONSE_TYPE` is taken into account even without a loader.
+        """
+        override = get_last_extra(request, EXTRA_RESPONSE_TYPE, ...)
+        type_hint = self.type_hint if override is ... else override
+        return spec.result_type if type_hint is ... else type_hint
+
+    def load_record(self, data: object, model: type[_T]) -> _T:
+        """Create a single model from decoded data."""
+        if self.loader is None:
+            raise MissingLoaderError(model)
+        record: _T = self.loader.load(data, model)
+        return record
+
+    def _requested_type(self, request: HttpRequest) -> object:
+        """Return the type set for the request or `...` if not set."""
+        override = (
+            get_last_extra(request, EXTRA_RESPONSE_TYPE, ...)
+            if self.loader is not None
+            else ...
+        )
+        return self.type_hint if override is ... else override
 
     def __repr__(self):
         return (

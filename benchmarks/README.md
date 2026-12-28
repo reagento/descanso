@@ -58,6 +58,14 @@ and HTTPX.
 - Compare **Raw Content-Type** with **Content-Type via kiss-headers** to see
   how header parsing affects descanso. Both use an empty body. pydantic-client
   exposes only the body, so it skips the header test.
+- The **ORM** scenarios call a method of an in-memory source through
+  a `descanso.orm` session, so HTTP is not involved. The session loads
+  authors, tags and paginated comments with their authors for 1000
+  articles. With a
+  **cold cache** each timed call clears the identity map, then fetches and
+  creates every related model; with a **warm cache** all models are found
+  in the identity map. Model loaders are prepared by an untimed call.
+  Revisions without `descanso.orm` skip these scenarios.
 - **100 items** and **100 models** use identical requests and JSON bytes.
   The first returns dictionaries. The second builds [typed objects](clients/models.py)
   with `id: int` and `name: str` using each client's validation rules.

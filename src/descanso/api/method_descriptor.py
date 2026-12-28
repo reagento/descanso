@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+from inspect import Signature
 from typing import Concatenate, Generic, ParamSpec, TypeVar, overload
 
 from descanso.client import AsyncClient, SyncClient
@@ -26,6 +26,14 @@ class MethodBinder(Generic[_MethodParamSpec, _MethodResultT]):
         )
 
     @property
+    def signature(self) -> Signature:
+        """Signature of the method including the client parameter.
+
+        Positional-only parameters are accepted by name.
+        """
+        return self._argument_resolver.signature
+
+    @property
     def spec(
         self,
     ) -> MethodPipeline[Concatenate[object, _MethodParamSpec], _MethodResultT]:
@@ -36,14 +44,14 @@ class MethodBinder(Generic[_MethodParamSpec, _MethodResultT]):
         self,
         instance: SyncClient,
         owner: type | None = None,
-    ) -> Callable[_MethodParamSpec, _MethodResultT]: ...
+    ) -> BoundSyncMethod[_MethodParamSpec, _MethodResultT]: ...
 
     @overload
     def __get__(
         self,
         instance: AsyncClient,
         owner: type | None = None,
-    ) -> Callable[_MethodParamSpec, Awaitable[_MethodResultT]]: ...
+    ) -> BoundAsyncMethod[_MethodParamSpec, _MethodResultT]: ...
 
     @overload
     def __get__(
@@ -58,10 +66,8 @@ class MethodBinder(Generic[_MethodParamSpec, _MethodResultT]):
         owner: type | None = None,
     ) -> (
         MethodBinder[_MethodParamSpec, _MethodResultT]
-        | Callable[
-            _MethodParamSpec,
-            _MethodResultT | Awaitable[_MethodResultT],
-        ]
+        | BoundSyncMethod[_MethodParamSpec, _MethodResultT]
+        | BoundAsyncMethod[_MethodParamSpec, _MethodResultT]
     ):
         if instance is None:
             return self
