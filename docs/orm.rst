@@ -214,6 +214,61 @@ The key in ``properties`` can be a path:
 The model loader then gets ``metadata`` with all its fields and ``author``.
 
 
+Session and cache
+====================================
+
+A session keeps loaded models in ``session.identity_map``. Calling
+``get_articles()`` again still requests the articles, but known related
+models are reused instead of requested.
+
+``session.get()`` returns a model by its primary key. A known model is
+returned without requests, an unknown one is requested by the loader of
+the primary key. ``None`` means that the source has no such model.
+
+.. code-block:: python
+
+    author = session.get(User, 42)
+    assert author is articles[0].author
+
+Clear the cache to get fresh data:
+
+.. code-block:: python
+
+    session.identity_map.clear()
+
+Different sessions never share models, even with the same clients.
+Use one session per unit of work, such as a web request, so cached models
+are not reused across requests. The configured mappers can be shared.
+Share clients only if their authentication and other state are safe to
+reuse.
+
+
+Async
+====================================
+
+For async clients keep the same methods and mapping, use an async client
+class, such as ``AiohttpClient``, and ``AsyncSession``:
+
+.. code-block:: python
+
+    from descanso.http.aiohttp import AiohttpClient
+    from descanso.orm import AsyncSession
+
+    class Client(AiohttpClient):
+        ...  # methods from the quickstart
+
+    # create mappers for this Client as in step 4
+
+    client = Client("https://example.com/api/", aiohttp_session)
+    session = AsyncSession(mappers, clients={Client: client})
+    articles = await session[Client].get_articles()
+    author = await session.get(User, 42)
+
+Calls of one ``AsyncSession`` may run concurrently, for example with
+``asyncio.gather()``. They can request the same models twice, the first
+created instance is kept.
+
+
 Response format and pagination
 ====================================
 
@@ -306,61 +361,6 @@ pagination:
     loader(Client.get_comments, "article_ids", result=CursorPagination())
 
 
-Session and cache
-====================================
-
-A session keeps loaded models in ``session.identity_map``. Calling
-``get_articles()`` again still requests the articles, but known related
-models are reused instead of requested.
-
-``session.get()`` returns a model by its primary key. A known model is
-returned without requests, an unknown one is requested by the loader of
-the primary key. ``None`` means that the source has no such model.
-
-.. code-block:: python
-
-    author = session.get(User, 42)
-    assert author is articles[0].author
-
-Clear the cache to get fresh data:
-
-.. code-block:: python
-
-    session.identity_map.clear()
-
-Different sessions never share models, even with the same clients.
-Use one session per unit of work, such as a web request, so cached models
-are not reused across requests. The configured mappers can be shared.
-Share clients only if their authentication and other state are safe to
-reuse.
-
-
-Async
-====================================
-
-For async clients keep the same methods and mapping, use an async client
-class, such as ``AiohttpClient``, and ``AsyncSession``:
-
-.. code-block:: python
-
-    from descanso.http.aiohttp import AiohttpClient
-    from descanso.orm import AsyncSession
-
-    class Client(AiohttpClient):
-        ...  # methods from the quickstart
-
-    # create mappers for this Client as in step 4
-
-    client = Client("https://example.com/api/", aiohttp_session)
-    session = AsyncSession(mappers, clients={Client: client})
-    articles = await session[Client].get_articles()
-    author = await session.get(User, 42)
-
-Calls of one ``AsyncSession`` may run concurrently, for example with
-``asyncio.gather()``. They can request the same models twice, the first
-created instance is kept.
-
-
 Other sources
 ====================================
 
@@ -426,7 +426,20 @@ A session finds the client by the class containing the method. If several
 classes contain it, pass ``client=`` to ``loader()``.
 
 
-Details
+Middleware and retries
+====================================
+
+Middleware of a method, such as ``RetryUnavailable``, works in calls through
+a session too (see :ref:`middleware`). It wraps only the request of this
+method:
+
+* the request of the called method is retried by its own middleware;
+* related models are requested by their loader methods with their own
+  middleware;
+* if loading of related models fails, the first request is not sent again.
+
+
+How it works
 ====================================
 
 * **What is loaded.** Descanso methods and ``many`` methods called through
@@ -445,6 +458,11 @@ Details
 * **Response transformers** of a client run before the response body
   loader in calls through a session, so they receive decoded JSON. In
   direct calls they run after it.
+
+
+Errors and limits
+====================================
+
 * **Failures.** If any request or model creation fails, nothing of this call
   is cached. Cached models are not updated by new responses.
 * **Errors.** ``ConfigurationError`` subclasses report a wrong mapping,
