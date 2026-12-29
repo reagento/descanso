@@ -9,7 +9,7 @@ from .request import HttpRequest, RequestTransformer
 from .response import HttpResponse, ResponseTransformer
 from .transformers.response import BodyModelLoad
 
-ExchangeMiddleware = (
+RequestMiddleware = (
     Middleware[HttpRequest, HttpResponse]
     | AsyncMiddleware[HttpRequest, HttpResponse]
 )
@@ -24,7 +24,7 @@ class MethodPipeline(MethodSpec[_MethodParamSpec, _MethodResultT]):
 
     `result_loader` creates the result after `response_transformers`
     and before transformers of the client. Prepared responses postpone it.
-    `exchange_middleware` wraps every HTTP attempt, the first one is
+    `middleware` wraps every HTTP attempt, the first one is
     the outermost.
     """
 
@@ -33,4 +33,4 @@ class MethodPipeline(MethodSpec[_MethodParamSpec, _MethodResultT]):
     request_transformers: list[RequestTransformer]
     response_transformers: list[ResponseTransformer]
     result_loader: BodyModelLoad | None = None
-    exchange_middleware: Sequence[ExchangeMiddleware] = ()
+    middleware: Sequence[RequestMiddleware] = ()

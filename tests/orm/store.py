@@ -21,6 +21,9 @@ class Decoded:
     def complete(self) -> object:
         return model_loader.load(self.data, self.result_type)
 
+    def can_complete_record(self, model: type) -> bool:
+        return True
+
     def complete_record(self, data: Mapping[str, object], model: type[T]) -> T:
         record: T = model_loader.load(data, model)
         return record
@@ -35,6 +38,9 @@ class Echo:
 
     def prepare(self) -> Decoded:
         return Decoded(self.data, self.result_type)
+
+    async def prepare_async(self) -> Decoded:
+        return self.prepare()
 
 
 def creator(model: type[T]) -> Callable[[Mapping[str, object]], T]:

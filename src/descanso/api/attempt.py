@@ -10,8 +10,16 @@ from dataclasses import dataclass, field, replace
 
 from descanso.client import AsyncClient, BaseClient, SyncClient
 from descanso.exceptions import HttpStatusError, IncompatibleMiddlewareError
-from descanso.method_pipeline import ExchangeMiddleware, MethodPipeline
-from descanso.middleware import is_async, is_sync, wrap
+from descanso.method_pipeline import MethodPipeline
+from descanso.middleware import (
+    AsyncMiddleware,
+    DualMiddleware,
+    Middleware,
+    is_async,
+    is_async_callable,
+    is_sync,
+    wrap,
+)
 from descanso.request import HttpRequest, is_repeatable
 from descanso.response import HttpResponse, ResponseTransformer
 
@@ -170,20 +178,19 @@ def fetch(
     *,
     prepare: bool,
 ) -> tuple[HttpRequest, HttpResponse]:
-    """Send the request wrapped with exchange middleware of the method.
+    """Send the request wrapped with middleware of the method.
 
     Return the processed response and its request. Prepared responses are
     read at once and the result loader is skipped.
     """
     transformers = response_transformers(pipeline, client, prepare=prepare)
-    if not pipeline.exchange_middleware:
+    if not pipeline.middleware:
         response = run_attempt(
             pipeline, client, transformers, arguments, request,
             read_first=prepare,
         )
         return request, response
-    middleware = [m for m in pipeline.exchange_middleware if is_sync(m)]
-    check_middleware(pipeline, middleware)
+    middleware = sync_middleware(pipeline)
     exchange = Exchange(
         pipeline, transformers, arguments, prepare, client=client,
     )
@@ -199,20 +206,19 @@ async def afetch(
     *,
     prepare: bool,
 ) -> tuple[HttpRequest, HttpResponse]:
-    """Send the request wrapped with exchange middleware of the method.
+    """Send the request wrapped with middleware of the method.
 
     Return the processed response and its request. Prepared responses are
     read at once and the result loader is skipped.
     """
     transformers = response_transformers(pipeline, client, prepare=prepare)
-    if not pipeline.exchange_middleware:
+    if not pipeline.middleware:
         response = await arun_attempt(
             pipeline, client, transformers, arguments, request,
             read_first=prepare,
         )
         return request, response
-    middleware = [m for m in pipeline.exchange_middleware if is_async(m)]
-    check_middleware(pipeline, middleware)
+    middleware = async_middleware(pipeline)
     exchange = AsyncExchange(
         pipeline, transformers, arguments, prepare, client=client,
     )
@@ -220,14 +226,36 @@ async def afetch(
     return exchange.request_of(response) or request, response
 
 
-def check_middleware(
+def sync_middleware(
     pipeline: MethodPipeline,
-    suitable: Sequence[ExchangeMiddleware],
-) -> None:
-    """Fail if some middleware of the method is not suitable."""
-    for item in pipeline.exchange_middleware:
-        if item not in suitable:
+) -> list[Middleware[HttpRequest, HttpResponse]]:
+    """Return middleware of the method for sync clients."""
+    selected = []
+    for item in pipeline.middleware:
+        if not is_sync(item):
             raise IncompatibleMiddlewareError(pipeline.name, item)
+        selected.append(item)
+    return selected
+
+
+def async_middleware(
+    pipeline: MethodPipeline,
+) -> list[AsyncMiddleware[HttpRequest, HttpResponse]]:
+    """Return middleware of the method for async clients.
+
+    Middleware working with both kinds of clients is used in async mode.
+    """
+    selected: list[AsyncMiddleware[HttpRequest, HttpResponse]] = []
+    for item in pipeline.middleware:
+        if isinstance(item, DualMiddleware) and is_async_callable(
+            item.call_async,
+        ):
+            selected.append(item.call_async)
+        elif is_async(item):
+            selected.append(item)
+        else:
+            raise IncompatibleMiddlewareError(pipeline.name, item)
+    return selected
 
 
 def response_transformers(

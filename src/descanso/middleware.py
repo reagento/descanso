@@ -6,7 +6,8 @@ pass another input, return its own result, handle errors or call the step
 again. In async clients steps and middleware return awaitables.
 
 Use `AroundRequest` and `AroundResponse` to wrap a single transformer of
-a method and `exchange_middleware` of a builder to wrap an HTTP attempt.
+a method and `middleware` of a builder to wrap an HTTP attempt. Classes
+implementing `DualMiddleware` work with sync and async clients.
 """
 
 from collections.abc import Awaitable, Callable, Sequence
@@ -15,11 +16,13 @@ from functools import partial
 from inspect import iscoroutinefunction, isfunction, ismethod
 from typing import (
     Generic,
+    Protocol,
     TypeAlias,
     TypeGuard,
     TypeVar,
     get_origin,
     get_type_hints,
+    runtime_checkable,
 )
 
 from .exceptions import IncompatibleMiddlewareError
@@ -43,6 +46,30 @@ AsyncMiddleware: TypeAlias = Callable[
     [InputT, AsyncHandler[InputT, OutputT]],
     Awaitable[OutputT],
 ]
+
+
+@runtime_checkable
+class DualMiddleware(Protocol[InputT, OutputT]):
+    """Middleware working with both sync and async clients.
+
+    Sync clients call it, async clients await `call_async()`.
+    """
+
+    def __call__(
+        self,
+        value: InputT,
+        call_next: Handler[InputT, OutputT],
+        /,
+    ) -> OutputT:
+        raise NotImplementedError
+
+    async def call_async(
+        self,
+        value: InputT,
+        call_next: AsyncHandler[InputT, OutputT],
+        /,
+    ) -> OutputT:
+        raise NotImplementedError
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,11 +115,12 @@ def is_async(
     middleware: Middleware[InputT, OutputT]
     | AsyncMiddleware[InputT, OutputT],
 ) -> TypeGuard[AsyncMiddleware[InputT, OutputT]]:
-    """Check if the function or callable object is async.
+    """Check if the function or callable object is async."""
+    return is_async_callable(middleware)
 
-    It is `async def` or is annotated as returning an awaitable.
-    """
-    func: object = middleware
+
+def is_async_callable(func: object) -> bool:
+    """Check if the callable is `async def` or returns an awaitable."""
     while isinstance(func, partial):
         func = func.func
     if not (isfunction(func) or ismethod(func)):

@@ -200,7 +200,7 @@ async def test_async_prepare():
     session = AsyncClient(transport=MockTransport(handle))
     api = AsyncApi("http://test/", session)
 
-    prepared = await api.get_users.prepare()
+    prepared = await api.get_users.prepare_async()
 
     assert prepared.data == [{"id": 1, "name": "rest"}]
     assert prepared.complete() == [User(1, "rest")]
@@ -211,6 +211,6 @@ async def test_async_transformed_data():
     session = AsyncClient(transport=MockTransport(handle))
     api = AsyncApi("http://test/", session)
 
-    prepared = await api.get_header_users.prepare()
+    prepared = await api.get_header_users.prepare_async()
 
     assert prepared.data == [{"id": 3, "name": "header"}]

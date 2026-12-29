@@ -292,3 +292,16 @@ class AsyncMethodError(OrmError, TypeError):
 
     def __str__(self) -> str:
         return f"{self.method} is async, use AsyncSession"
+
+
+@dataclass(eq=False)
+class SyncMethodError(OrmError, TypeError):
+    """Sync client method is called by an async session.
+
+    Sync methods created by `many` can be used by async sessions.
+    """
+
+    method: object
+
+    def __str__(self) -> str:
+        return f"{self.method} is sync, use Session"

@@ -59,7 +59,11 @@ class SyncBatchMethod(Generic[_ClientT, _ParamSpec, _ResultT]):
 
 
 class BoundSyncBatchMethod(Generic[_ParamSpec, _ResultT]):
-    """Method of a client instance, call it to get the complete result."""
+    """Method of a client instance, call it to get the complete result.
+
+    `prepare()` returns the prepared response, `prepare_async()` does the
+    same for async sessions.
+    """
 
     def __init__(
         self,
@@ -79,6 +83,14 @@ class BoundSyncBatchMethod(Generic[_ParamSpec, _ResultT]):
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> PreparedResponse[_ResultT]:
+        return self._prepare(*args, **kwargs)
+
+    async def prepare_async(
+        self,
+        *args: _ParamSpec.args,
+        **kwargs: _ParamSpec.kwargs,
+    ) -> PreparedResponse[_ResultT]:
+        """Prepare the response in async sessions, the method is sync."""
         return self._prepare(*args, **kwargs)
 
 
@@ -120,7 +132,10 @@ class AsyncBatchMethod(Generic[_ClientT, _ParamSpec, _ResultT]):
 
 
 class BoundAsyncBatchMethod(Generic[_ParamSpec, _ResultT]):
-    """Method of a client instance, await a call to get the result."""
+    """Method of a client instance, await a call to get the result.
+
+    `prepare_async()` returns the prepared response.
+    """
 
     def __init__(
         self,
@@ -133,10 +148,10 @@ class BoundAsyncBatchMethod(Generic[_ParamSpec, _ResultT]):
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> _ResultT:
-        prepared = await self.prepare(*args, **kwargs)
+        prepared = await self.prepare_async(*args, **kwargs)
         return prepared.complete()
 
-    async def prepare(
+    async def prepare_async(
         self,
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,

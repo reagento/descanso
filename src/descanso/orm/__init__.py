@@ -8,7 +8,9 @@ clients, `assemble` builds models and caches them, `resolver` runs it.
 
 __all__ = [
     "AlreadyMappedError",
+    "AsyncLoadRelationships",
     "AsyncMethodError",
+    "AsyncPreparedMethod",
     "AsyncSession",
     "Batch",
     "ClientNotFoundError",
@@ -21,6 +23,7 @@ __all__ = [
     "IdentityMap",
     "IncompletePageError",
     "KeyArgumentError",
+    "LoadRelationships",
     "Loader",
     "LoadingOrderError",
     "LoadingOrderProblem",
@@ -37,7 +40,6 @@ __all__ = [
     "PreparedMethod",
     "PreparedResponse",
     "PrimaryKeyLoaderError",
-    "RecordModelCheck",
     "Registry",
     "Relationship",
     "RelationshipCycleError",
@@ -46,6 +48,7 @@ __all__ = [
     "ResponseFormat",
     "ResponsePage",
     "Session",
+    "SyncMethodError",
     "UnexpectedDataError",
     "UnmappedTargetError",
     "UnmappedTypeError",
@@ -86,6 +89,7 @@ from .core.errors import (
     RelationshipCycleError,
     RelationshipError,
     RepeatedPageError,
+    SyncMethodError,
     UnexpectedDataError,
     UnmappedTargetError,
     UnmappedTypeError,
@@ -97,10 +101,10 @@ from .core.fetch.batch import Batch
 from .core.fetch.loader import Loader, loader
 from .core.fetch.many import many
 from .core.fetch.prepared import (
+    AsyncPreparedMethod,
     MethodDescriptor,
     PreparedMethod,
     PreparedResponse,
-    RecordModelCheck,
 )
 from .core.fetch.response_format import (
     Collection,
@@ -108,4 +112,5 @@ from .core.fetch.response_format import (
     ResponseFormat,
     ResponsePage,
 )
+from .core.resolver import AsyncLoadRelationships, LoadRelationships
 from .session import AsyncSession, Session

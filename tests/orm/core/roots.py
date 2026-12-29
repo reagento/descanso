@@ -1,9 +1,15 @@
-"""Root calls of resolvers with data returned by a method."""
+"""Root calls of resolvers as sessions do them."""
 
 from types import GenericAlias
 from typing import TypeVar
 
-from descanso.orm import PreparedMethod, PreparedResponse
+from descanso.orm import (
+    AsyncLoadRelationships,
+    AsyncPreparedMethod,
+    LoadRelationships,
+    PreparedMethod,
+    PreparedResponse,
+)
 from descanso.orm.core.resolver import AsyncResolver, Resolver
 from ..store import Echo
 
@@ -21,16 +27,16 @@ async def acomplete(prepared: PreparedResponse[object]) -> object:
 def call(resolver: Resolver, method: PreparedMethod) -> object:
     """Call the method as a session does it."""
     prepared = resolver.prepare(method, (), {})
-    return resolver.complete(method, prepared, complete)
+    return LoadRelationships(resolver, method)(prepared, complete)
 
 
 async def call_async(
     resolver: AsyncResolver,
-    method: PreparedMethod,
+    method: AsyncPreparedMethod,
 ) -> object:
     """Call the method as an async session does it."""
     prepared = await resolver.prepare(method, (), {})
-    return await resolver.complete(method, prepared, acomplete)
+    return await AsyncLoadRelationships(resolver, method)(prepared, acomplete)
 
 
 def resolve_one(resolver: Resolver, data: object, model: type[T]) -> T:

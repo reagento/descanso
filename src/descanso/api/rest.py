@@ -10,7 +10,7 @@ from typing import (
 
 from descanso.client import Dumper, Loader
 from descanso.fields import FieldDestination, FieldOut
-from descanso.method_pipeline import ExchangeMiddleware, MethodPipeline
+from descanso.method_pipeline import MethodPipeline, RequestMiddleware
 from descanso.request import RequestTransformer
 from descanso.response import ResponseTransformer
 from descanso.signature import make_method_pipeline
@@ -49,7 +49,7 @@ class BuilderParams(TypedDict, total=False):
     response_body_loader: Loader | None
     response_body_pre_load: ResponseTransformer | None
     error_raiser: ResponseTransformer | None
-    exchange_middleware: Sequence[ExchangeMiddleware]
+    middleware: Sequence[RequestMiddleware]
 
 
 class RestBuilder(Decorator):
@@ -234,7 +234,7 @@ class RestBuilder(Decorator):
         self._add_default_request_body_transformers(pipeline)
         self._add_default_query_transformers(pipeline)
         self._add_default_response_transformers(pipeline)
-        pipeline.exchange_middleware = tuple(
-            self.params.get("exchange_middleware", ()),
+        pipeline.middleware = tuple(
+            self.params.get("middleware", ()),
         )
         return MethodBinder(pipeline)

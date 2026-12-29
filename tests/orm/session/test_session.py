@@ -18,6 +18,7 @@ from descanso.orm import (
     ClientNotFoundError,
     Registry,
     Session,
+    SyncMethodError,
 )
 from descanso.request import HttpRequest
 from descanso.response import BaseResponseTransformer, HttpResponse
@@ -121,6 +122,38 @@ def test_async_client_of_sync_session(db: Database, mappers: Registry):
 
     with pytest.raises(AsyncMethodError):
         _ = session[AsyncApi].get_articles()
+
+
+def test_sync_client_of_async_session(db: Database, mappers: Registry):
+    session = AsyncSession(mappers, {SyncApi: sync_api(db)})
+
+    with pytest.raises(SyncMethodError):
+        _ = session[SyncApi].get_articles
+
+
+class Connection:
+    """Object which is not a method but has methods named as such."""
+
+    def prepare(self) -> None: ...
+
+    async def prepare_async(self) -> None: ...
+
+
+class Holder:
+    def __init__(self) -> None:
+        self.connection = Connection()
+
+
+def test_attributes_are_taken_as_is(mappers: Registry):
+    holder = Holder()
+
+    sync_connection = Session(mappers, {Holder: holder})[Holder].connection
+    async_connection = AsyncSession(mappers, {Holder: holder})[
+        Holder
+    ].connection
+
+    assert sync_connection is holder.connection
+    assert async_connection is holder.connection
 
 
 def test_unregistered_client(session: Session):

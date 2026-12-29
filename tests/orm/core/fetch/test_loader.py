@@ -161,6 +161,9 @@ class PageOfUsers:
     def complete(self) -> object:
         return self.data
 
+    def can_complete_record(self, model: type) -> bool:
+        return model is User
+
     def complete_record(self, data: Mapping[str, object], model: type[T]) -> T:
         user = self.users.create(data, self.page)
         assert isinstance(user, model)

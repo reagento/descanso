@@ -23,7 +23,7 @@ A function or an object with ``__call__`` can be middleware.
 HTTP requests
 ====================================
 
-Pass middleware to ``exchange_middleware`` of a builder. It runs around
+Pass middleware to ``middleware`` of a builder. It runs around
 every HTTP request of its methods: sending the request, checking the
 status and reading the response. It gets the ready ``HttpRequest`` and
 returns the ``HttpResponse``. The connection is closed when ``call_next``
@@ -35,7 +35,7 @@ returns.
 
     rest = RestBuilder(
         response_body_loader=Retort(),
-        exchange_middleware=[log_requests],
+        middleware=[log_requests],
     )
 
 ``JsonRPCBuilder`` has the same parameter:
@@ -44,9 +44,13 @@ returns.
 
     from descanso import JsonRPCBuilder
 
-    jsonrpc = JsonRPCBuilder(url="/rpc", exchange_middleware=[log_requests])
+    jsonrpc = JsonRPCBuilder(url="/rpc", middleware=[log_requests])
 
-Async clients need async middleware, ``call_next`` is awaited there:
+Sync and async clients
+------------------------------------
+
+A sync client needs sync middleware, an async client needs async
+middleware, where ``call_next`` is awaited:
 
 .. code-block:: python
 
@@ -56,9 +60,30 @@ Async clients need async middleware, ``call_next`` is awaited there:
         return response
 
 Middleware is async if it is ``async def`` or is annotated as returning
-an awaitable. A sync client raises ``IncompatibleMiddlewareError`` for
-async middleware before sending anything, and an async client does the
-same for sync middleware.
+an awaitable. A client raises ``IncompatibleMiddlewareError`` before
+sending anything if middleware does not suit it.
+
+To use the same middleware with both kinds of clients, make it a class
+with two methods: ``__call__`` for sync clients and ``call_async`` for
+async ones. Built-in middleware, such as ``RetryUnavailable``, works this
+way.
+
+.. code-block:: python
+
+    class LogRequests:
+        def __call__(self, request, call_next):
+            response = call_next(request)
+            print("got", response.status_code)
+            return response
+
+        async def call_async(self, request, call_next):
+            response = await call_next(request)
+            print("got", response.status_code)
+            return response
+
+
+    # methods of this builder can be used by sync and async clients
+    rest = RestBuilder(middleware=[LogRequests()])
 
 
 Several middleware
@@ -81,7 +106,7 @@ and finish in the reverse order, like nested ``with`` blocks:
         print("second: after")
         return response
 
-    rest = RestBuilder(exchange_middleware=[first, second])
+    rest = RestBuilder(middleware=[first, second])
 
     # a call prints:
     # first: before
@@ -107,13 +132,13 @@ which methods have it:
     # all methods made by this builder log requests
     rest = RestBuilder(
         response_body_loader=Retort(),
-        exchange_middleware=[log_requests],
+        middleware=[log_requests],
     )
 
     # methods made by this builder also retry,
     # other settings are copied from `rest`
     retrying = rest.with_params(
-        exchange_middleware=[RetryUnavailable(3, delay=0.5), log_requests],
+        middleware=[RetryUnavailable(3, delay=0.5), log_requests],
     )
 
 
@@ -125,7 +150,7 @@ which methods have it:
         def get_reports(self) -> list[Report]: ...
 
         # only this method has no middleware
-        @rest.post("users", exchange_middleware=[])
+        @rest.post("users", middleware=[])
         def create_user(self, body: User) -> User: ...
 
 Things to keep in mind:
@@ -135,9 +160,8 @@ Things to keep in mind:
 * The order matters here too. In ``retrying`` the retry goes first, so
   ``log_requests`` runs on every attempt. Put ``log_requests`` first to
   run it once per call.
-* If you declare the same methods for sync and async clients, make two
-  builders: one with sync middleware, another with async one, for example
-  ``RetryUnavailable`` and ``AsyncRetryUnavailable``.
+* If you declare the same methods for sync and async clients, use
+  middleware working with both of them (see `Sync and async clients`_).
 
 
 Conditions and settings
@@ -171,7 +195,7 @@ instances.
             return response
 
 
-    rest = RestBuilder(exchange_middleware=[LogSlow("reports", limit=1.0)])
+    rest = RestBuilder(middleware=[LogSlow("reports", limit=1.0)])
 
 
 Arguments of the method
@@ -191,7 +215,7 @@ are not sent to the server. Read them with ``get_last_extra()``:
         print("trace", trace_id)
         return call_next(request)
 
-    rest = RestBuilder(exchange_middleware=[log_trace])
+    rest = RestBuilder(middleware=[log_trace])
 
     class Client(RequestsClient):
         # `trace_id` goes to the extras, not to the query
@@ -208,7 +232,7 @@ Retries
 ====================================
 
 ``RetryUnavailable`` sends the request again if the server answers
-503 Service Unavailable. Use ``AsyncRetryUnavailable`` for async clients.
+503 Service Unavailable. It works with sync and async clients.
 
 * ``max_attempts`` is how many times the request can be sent in total,
   the first time included. It is 2 by default.
@@ -217,11 +241,12 @@ Retries
 
 .. code-block:: python
 
-    from descanso.retry import AsyncRetryUnavailable, RetryUnavailable
+    from descanso.retry import RetryUnavailable
 
     # send up to 3 times, wait 0.5 s before each new attempt
-    retry = RetryUnavailable(max_attempts=3, delay=0.5)
-    async_retry = AsyncRetryUnavailable(max_attempts=3, delay=0.5)
+    rest = RestBuilder(
+        middleware=[RetryUnavailable(max_attempts=3, delay=0.5)],
+    )
 
 What is retried:
 
@@ -242,9 +267,9 @@ How it works:
 * The wait starts after the previous response is closed. There is no wait
   after the last attempt.
 * If all attempts fail, you get the error of the last one.
-* The wait is done by ``sleep``: ``time.sleep`` by default,
-  ``asyncio.sleep`` for ``AsyncRetryUnavailable``. You can pass another
-  function, for example, to avoid real waiting in tests.
+* Sync clients wait with ``sleep`` (``time.sleep`` by default), async
+  clients with ``async_sleep`` (``asyncio.sleep`` by default). You can pass
+  other functions, for example, to avoid real waiting in tests.
 
 
 .. _middleware-steps:
@@ -296,7 +321,7 @@ checking JSON-RPC errors        ``json_rpc_error_raiser=AroundResponse(JsonRPCEr
 transformer of a client         ``Client(..., transformers=[AroundResponse(..., middleware)])``
 ==============================  ===============================================================
 
-These settings work like ``exchange_middleware``: set them in the builder,
+These settings work like ``middleware``: set them in the builder,
 in ``with_params()`` or in the decorator of one method.
 
 .. code-block:: python
@@ -333,7 +358,7 @@ wrapper runs first:
     rest = RestBuilder(response_body_pre_load=decode)
 
 Middleware of ``AroundResponse`` gets only the response. If it needs the
-arguments or the request, use ``exchange_middleware`` instead, or write
+arguments or the request, use ``middleware`` instead, or write
 a response transformer: its ``transform_response()`` gets them.
 
 Creating models
@@ -360,7 +385,7 @@ Steps without settings
 ------------------------------------
 
 Some steps have no setting, for example building the URL or the JSON-RPC
-request. To wrap them, use ``exchange_middleware``: it wraps the whole
+request. To wrap them, use ``middleware``: it wraps the whole
 HTTP request.
 
 

@@ -30,6 +30,13 @@ class PreparedResponse(Protocol[_ResultT_co]):
         """Create the result without loading relationships."""
         raise NotImplementedError
 
+    def can_complete_record(self, model: type) -> bool:
+        """Check if `complete_record()` can create models of the class.
+
+        It is checked before related models are requested.
+        """
+        raise NotImplementedError
+
     def complete_record(
         self,
         data: Mapping[str, object],
@@ -44,31 +51,24 @@ class PreparedResponse(Protocol[_ResultT_co]):
 
 
 @runtime_checkable
-class RecordModelCheck(Protocol):
-    """Prepared response telling in advance which models it can create.
+class PreparedMethod(Protocol):
+    """Method of a client instance usable by sync sessions."""
 
-    Implement it to fail before related models are requested.
-    """
-
-    def can_complete_record(self, model: type) -> bool:
+    @property
+    def prepare(self) -> Callable[..., PreparedResponse[object]]:
+        """Request data with arguments of the method."""
         raise NotImplementedError
 
 
 @runtime_checkable
-class PreparedMethod(Protocol):
-    """Method of a client instance supporting prepared responses."""
+class AsyncPreparedMethod(Protocol):
+    """Method of a client instance usable by async sessions."""
 
     @property
-    def prepare(
+    def prepare_async(
         self,
-    ) -> Callable[
-        ...,
-        PreparedResponse[object] | Awaitable[PreparedResponse[object]],
-    ]:
-        """Request data with arguments of the method.
-
-        Async methods return an awaitable.
-        """
+    ) -> Callable[..., Awaitable[PreparedResponse[object]]]:
+        """Request data with arguments of the method."""
         raise NotImplementedError
 
 

@@ -264,6 +264,11 @@ class, such as ``AiohttpClient``, and ``AsyncSession``:
     articles = await session[Client].get_articles()
     author = await session.get(User, 42)
 
+``Session`` works with sync clients, ``AsyncSession`` with async ones.
+A client of the other kind raises ``AsyncMethodError`` or
+``SyncMethodError``. Sync methods made with ``many`` can still load related
+models in ``AsyncSession`` (see `Any client`_).
+
 Calls of one ``AsyncSession`` may run concurrently, for example with
 ``asyncio.gather()``. They can request the same models twice, the first
 created instance is kept.
@@ -419,8 +424,12 @@ creating a model from a row with ready related objects.
 Add the client to the session:
 ``clients={Client: client, UsersTable: UsersTable()}``. Calls such as
 ``session[UsersTable].by_ids([42])`` load relationships of users too, and
-``UsersTable().by_ids([42])`` returns users at once. Async methods work with
-``AsyncSession``.
+``UsersTable().by_ids([42])`` returns users at once.
+
+For ``AsyncSession`` make the method ``async def``. A sync method made with
+``many`` works there too as a loader of related models, for example to read
+a local database. Call async methods through ``AsyncSession``: the types of
+its client methods are the types of the client.
 
 A session finds the client by the class containing the method. If several
 classes contain it, pass ``client=`` to ``loader()``.
@@ -430,8 +439,19 @@ Middleware and retries
 ====================================
 
 Middleware of a method, such as ``RetryUnavailable``, works in calls through
-a session too (see :ref:`middleware`). It wraps only the request of this
-method:
+a session too (see :ref:`middleware`). Set it in the builder as usual:
+
+.. code-block:: python
+
+    from descanso.retry import RetryUnavailable
+
+    rest = RestBuilder(
+        response_body_loader=model_loader,
+        middleware=[RetryUnavailable(max_attempts=3, delay=0.5)],
+    )
+
+``RetryUnavailable`` works with ``Session`` and ``AsyncSession``. It wraps
+only the request of its method:
 
 * the request of the called method is retried by its own middleware;
 * related models are requested by their loader methods with their own
@@ -442,11 +462,16 @@ method:
 How it works
 ====================================
 
-* **What is loaded.** Descanso methods and ``many`` methods called through
-  a session load relationships if the type of their result is a mapped
-  model or a list of them, ``EXTRA_RESPONSE_TYPE`` of a call included.
-  Other results are created as by the client, other attributes are taken
-  from the client.
+* **A call through a session** has two steps. First the method prepares
+  the response: it sends the request with all its middleware and decodes
+  the body. Then the result is created. The session wraps this step with
+  ``LoadRelationships`` middleware (``AsyncLoadRelationships`` in
+  ``AsyncSession``), you do not set it yourself.
+* **What is loaded.** ``LoadRelationships`` loads related models if the
+  type of the result is a mapped model or a list of them,
+  ``EXTRA_RESPONSE_TYPE`` of a call included. Other results are created as
+  the client does it. Attributes which are not methods are taken from the
+  client as is.
 * **Primary key.** It is ``id`` by default, pass ``primary_key`` to
   ``map_imperatively()`` to change it. Models with the same class and
   primary key are the same object, even if they come from different sources.

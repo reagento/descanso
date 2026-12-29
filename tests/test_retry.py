@@ -13,7 +13,6 @@ from descanso.method_spec import MethodSpec
 from descanso.request import HttpRequest
 from descanso.response import BaseResponseTransformer, HttpResponse
 from descanso.retry import (
-    AsyncRetryUnavailable,
     NegativeDelayError,
     NonPositiveAttemptsError,
     RetryUnavailable,
@@ -77,7 +76,7 @@ class FailingTransformer(BaseResponseTransformer):
         raise ServerError(503, "from transformer", None)
 
 
-retry = RestBuilder(exchange_middleware=[RetryUnavailable(2), stamp])
+retry = RestBuilder(middleware=[RetryUnavailable(2), stamp])
 allowing = retry.with_params(error_raiser=ErrorRaiser(except_codes=[503]))
 
 
@@ -135,17 +134,17 @@ class Api(ScriptedClient):
     def get_tagged(self, tag: list[str]) -> list[int]: ...
 
     @RestBuilder(
-        exchange_middleware=[RetryUnavailable(2), rewrite_to_post],
+        middleware=[RetryUnavailable(2), rewrite_to_post],
     ).get("items")
     def get_rewritten(self) -> list[int]: ...
 
     @RestBuilder(
-        exchange_middleware=[RetryUnavailable(2), post_temporarily],
+        middleware=[RetryUnavailable(2), post_temporarily],
     ).get("items")
     def get_posted(self) -> list[int]: ...
 
     @RestBuilder(
-        exchange_middleware=[RetryUnavailable(2), post_in_place],
+        middleware=[RetryUnavailable(2), post_in_place],
     ).get("items", RestoreGet())
     def get_restored(self) -> list[int]: ...
 
@@ -166,7 +165,7 @@ class Api(ScriptedClient):
 
 
 class AsyncApi(AsyncScriptedClient):
-    @RestBuilder(exchange_middleware=[AsyncRetryUnavailable(2)]).get("items")
+    @RestBuilder(middleware=[RetryUnavailable(2)]).get("items")
     async def get_items(self) -> list[int]: ...
 
 
@@ -298,7 +297,7 @@ class Pauses:
 def get_paused(server: Server, pauses: Pauses) -> list[int]:
     """Call a method repeating up to 3 times with pauses of 0.5 s."""
     retrying = RestBuilder(
-        exchange_middleware=[
+        middleware=[
             RetryUnavailable(3, delay=0.5, sleep=pauses.sleep),
         ],
     )
@@ -346,8 +345,8 @@ async def test_async_pause_between_attempts():
     server = Server([UNAVAILABLE, OK])
     pauses = Pauses(server)
     retrying = RestBuilder(
-        exchange_middleware=[
-            AsyncRetryUnavailable(2, delay=0.5, sleep=pauses.asleep),
+        middleware=[
+            RetryUnavailable(2, delay=0.5, async_sleep=pauses.asleep),
         ],
     )
 

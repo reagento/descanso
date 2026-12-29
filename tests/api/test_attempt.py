@@ -11,8 +11,10 @@ from descanso import ClientError, RestBuilder
 from descanso.exceptions import IncompatibleMiddlewareError
 from descanso.fields import EXTRA_RESPONSE_TYPE, FieldIn, FieldOut
 from descanso.method_spec import MethodSpec
+from descanso.middleware import DualMiddleware
 from descanso.request import HttpRequest
 from descanso.response import BaseResponseTransformer, HttpResponse
+from descanso.retry import RetryUnavailable
 from descanso.transformers.response import ErrorRaiser, KeepResponse
 from ..scripted import AsyncScriptedClient, ScriptedClient, Server
 
@@ -86,7 +88,7 @@ async def test_async_body_is_read_once():
     api = AsyncApi(Server([(200, [1])]))
 
     assert await api.get_items() == [1]
-    assert (await api.get_items.prepare()).data == [1]
+    assert (await api.get_items.prepare_async()).data == [1]
     assert api.server.body_reads == 2
 
 
@@ -127,7 +129,7 @@ async def async_pass(
 
 
 def test_sync_client_rejects_async_middleware():
-    builder = RestBuilder(exchange_middleware=[async_pass])
+    builder = RestBuilder(middleware=[async_pass])
 
     class AsyncMiddlewareApi(ScriptedClient):
         @builder.get("items")
@@ -153,7 +155,7 @@ def ask_dicts(
 def test_prepare_uses_sent_request():
     builder = RestBuilder(
         response_body_loader=Retort(),
-        exchange_middleware=[ask_dicts],
+        middleware=[ask_dicts],
     )
 
     class ReplacingApi(ScriptedClient):
@@ -199,7 +201,7 @@ def test_prepare_pairs_response_with_its_request(
 ):
     builder = RestBuilder(
         response_body_loader=Retort(),
-        exchange_middleware=[middleware],
+        middleware=[middleware],
     )
 
     class TwiceApi(ScriptedClient):
@@ -228,7 +230,7 @@ def pass_awaitable(
 async def test_awaitable_middleware_of_async_client(
     middleware: Callable[..., Awaitable[HttpResponse]],
 ):
-    builder = RestBuilder(exchange_middleware=[middleware])
+    builder = RestBuilder(middleware=[middleware])
 
     class AsyncMiddlewareApi(AsyncScriptedClient):
         @builder.get("items")
@@ -245,7 +247,7 @@ async def test_awaitable_middleware_of_async_client(
 def test_sync_client_rejects_awaitable_middleware(
     middleware: Callable[..., Awaitable[HttpResponse]],
 ):
-    builder = RestBuilder(exchange_middleware=[middleware])
+    builder = RestBuilder(middleware=[middleware])
 
     class SyncApi(ScriptedClient):
         @builder.get("items")
@@ -257,3 +259,103 @@ def test_sync_client_rejects_awaitable_middleware(
         api.get_items()
 
     assert api.server.requests == []
+
+
+class CountRequests:
+    """Middleware for sync and async clients counting requests."""
+
+    def __init__(self) -> None:
+        self.count = 0
+
+    def __call__(
+        self,
+        request: HttpRequest,
+        call_next: Callable[[HttpRequest], HttpResponse],
+    ) -> HttpResponse:
+        self.count += 1
+        return call_next(request)
+
+    async def call_async(
+        self,
+        request: HttpRequest,
+        call_next: Callable[[HttpRequest], Awaitable[HttpResponse]],
+    ) -> HttpResponse:
+        self.count += 1
+        return await call_next(request)
+
+
+@pytest.mark.asyncio
+async def test_middleware_for_both_clients():
+    counter = CountRequests()
+    builder = RestBuilder(middleware=[counter])
+
+    class SyncApi(ScriptedClient):
+        @builder.get("items")
+        def get_items(self) -> list[int]: ...
+
+    class AsyncApi(AsyncScriptedClient):
+        @builder.get("items")
+        async def get_items(self) -> list[int]: ...
+
+    assert SyncApi(Server([(200, [1])])).get_items() == [1]
+    assert await AsyncApi(Server([(200, [2])])).get_items() == [2]
+    assert counter.count == 2
+
+
+class SyncOnly:
+    """Middleware with `call_async` which is not async."""
+
+    def __call__(
+        self,
+        request: HttpRequest,
+        call_next: Callable[[HttpRequest], HttpResponse],
+    ) -> HttpResponse:
+        return call_next(request)
+
+    call_async = __call__
+
+
+@pytest.mark.asyncio
+async def test_async_client_rejects_sync_call_async():
+    builder = RestBuilder(middleware=[SyncOnly()])
+
+    class AsyncApi(AsyncScriptedClient):
+        @builder.get("items")
+        async def get_items(self) -> list[int]: ...
+
+    api = AsyncApi(Server([(200, [1])]))
+
+    with pytest.raises(IncompatibleMiddlewareError):
+        await api.get_items()
+
+    assert api.server.requests == []
+
+
+def test_retry_is_middleware_for_both_clients():
+    middleware: DualMiddleware[HttpRequest, HttpResponse] = RetryUnavailable()
+
+    assert isinstance(middleware, DualMiddleware)
+
+
+class AsyncWithoutDual:
+    """Async middleware with an unrelated `call_async` attribute."""
+
+    call_async = False
+
+    async def __call__(
+        self,
+        request: HttpRequest,
+        call_next: Callable[[HttpRequest], Awaitable[HttpResponse]],
+    ) -> HttpResponse:
+        return await call_next(request)
+
+
+@pytest.mark.asyncio
+async def test_async_middleware_with_call_async_attribute():
+    builder = RestBuilder(middleware=[AsyncWithoutDual()])
+
+    class AsyncApi(AsyncScriptedClient):
+        @builder.get("items")
+        async def get_items(self) -> list[int]: ...
+
+    assert await AsyncApi(Server([(200, [1])])).get_items() == [1]

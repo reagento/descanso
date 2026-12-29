@@ -1,19 +1,26 @@
 """Sessions binding mappers to client instances.
 
 A call through a session prepares the response of the method, then the
-step creating the result is wrapped with loading of relationships.
+step creating the result is wrapped with `LoadRelationships` middleware.
 """
 
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass
 from functools import partial
 from typing import TypeVar
 
-from descanso.middleware import Around
 from descanso.orm.core.assemble.identity_map import IdentityMap
 from descanso.orm.core.declare.registry import Registry
-from descanso.orm.core.fetch.prepared import PreparedMethod, PreparedResponse
-from descanso.orm.core.resolver import AsyncResolver, Resolver
+from descanso.orm.core.fetch.prepared import (
+    AsyncPreparedMethod,
+    PreparedMethod,
+    PreparedResponse,
+)
+from descanso.orm.core.resolver import (
+    AsyncLoadRelationships,
+    AsyncResolver,
+    LoadRelationships,
+    Resolver,
+)
 
 Prepared = PreparedResponse[object]
 
@@ -31,60 +38,28 @@ async def acomplete(prepared: Prepared) -> object:
     return prepared.complete()
 
 
-@dataclass(frozen=True, slots=True)
-class RootCall:
-    """Call of a client method through a sync session.
-
-    The response is prepared first, then completed by the resolver.
-    """
-
-    resolver: Resolver
-    method: PreparedMethod
-
-    def __call__(self, *args: object, **kwargs: object) -> object:
-        prepared = self.resolver.prepare(self.method, args, kwargs)
-        load_relationships = partial(self.resolver.complete, self.method)
-        return Around(complete, load_relationships)(prepared)
-
-
-@dataclass(frozen=True, slots=True)
-class AsyncRootCall:
-    """Call of a client method through an async session.
-
-    The response is prepared first, then completed by the resolver.
-    """
-
-    resolver: AsyncResolver
-    method: PreparedMethod
-
-    async def __call__(self, *args: object, **kwargs: object) -> object:
-        prepared = await self.resolver.prepare(self.method, args, kwargs)
-        load_relationships = partial(self.resolver.complete, self.method)
-        return await Around(acomplete, load_relationships)(prepared)
-
-
 class ClientProxy:
-    """Client whose methods load relationships of mapped results.
+    """Client whose methods are called through a session.
 
-    Methods supporting prepared responses are called with `root_call`,
-    other attributes are taken from the client.
+    `wrap` returns what the session uses instead of a callable attribute,
+    other attributes are taken from the client as is.
     """
 
-    __slots__ = ("_client", "_root_call")
+    __slots__ = ("_client", "_wrap")
 
     def __init__(
         self,
         client: object,
-        root_call: Callable[[PreparedMethod], object],
+        wrap: Callable[[object], object],
     ) -> None:
         self._client = client
-        self._root_call = root_call
+        self._wrap = wrap
 
     def __getattr__(self, name: str) -> object:
         attribute = getattr(self._client, name)
-        if not isinstance(attribute, PreparedMethod):
+        if not callable(attribute):
             return attribute
-        return self._root_call(attribute)
+        return self._wrap(attribute)
 
 
 class Session:
@@ -107,9 +82,8 @@ class Session:
 
     def __getitem__(self, cls: type[_ClientT]) -> _ClientT:
         client = self._resolver.client(cls)
-        root_call = partial(RootCall, self._resolver)
         # the proxy has all methods of the client with the same signatures
-        return ClientProxy(client, root_call)  # type: ignore[return-value]
+        return ClientProxy(client, self._wrap)  # type: ignore[return-value]
 
     def get(self, model: type[_T], key: object) -> _T | None:
         """Return the model by primary key or None if it is not found.
@@ -118,12 +92,28 @@ class Session:
         """
         return self._resolver.get(model, key)
 
+    def _wrap(self, attribute: object) -> object:
+        method = self._resolver.method(attribute)
+        if method is None:
+            return attribute
+        return partial(self._call, method)
+
+    def _call(
+        self,
+        method: PreparedMethod,
+        /,
+        *args: object,
+        **kwargs: object,
+    ) -> object:
+        prepared = self._resolver.prepare(method, args, kwargs)
+        return LoadRelationships(self._resolver, method)(prepared, complete)
+
 
 class AsyncSession:
     """Loading of related models through async clients.
 
     It works like `Session`, await calls of client methods and `get()`.
-    Methods of sync clients may be used as loaders.
+    Sync methods created by `many` can be loaders of related models.
     """
 
     def __init__(
@@ -136,9 +126,8 @@ class AsyncSession:
 
     def __getitem__(self, cls: type[_ClientT]) -> _ClientT:
         client = self._resolver.client(cls)
-        root_call = partial(AsyncRootCall, self._resolver)
         # the proxy has all methods of the client with the same signatures
-        return ClientProxy(client, root_call)  # type: ignore[return-value]
+        return ClientProxy(client, self._wrap)  # type: ignore[return-value]
 
     async def get(self, model: type[_T], key: object) -> _T | None:
         """Return the model by primary key or None if it is not found.
@@ -146,3 +135,20 @@ class AsyncSession:
         Known models are returned without requests.
         """
         return await self._resolver.get(model, key)
+
+    def _wrap(self, attribute: object) -> object:
+        method = self._resolver.method(attribute)
+        if method is None:
+            return attribute
+        return partial(self._call, method)
+
+    async def _call(
+        self,
+        method: AsyncPreparedMethod,
+        /,
+        *args: object,
+        **kwargs: object,
+    ) -> object:
+        prepared = await self._resolver.prepare(method, args, kwargs)
+        load_relationships = AsyncLoadRelationships(self._resolver, method)
+        return await load_relationships(prepared, acomplete)

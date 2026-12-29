@@ -6,7 +6,7 @@ from httpx import AsyncClient, Client, MockTransport
 from descanso import RestBuilder, ServerError
 from descanso.http.httpx import AsyncHttpxClient, HttpxClient
 from descanso.orm import AsyncSession, Registry, Session
-from descanso.retry import AsyncRetryUnavailable, RetryUnavailable
+from descanso.retry import RetryUnavailable
 from ..database import Database
 from ..models import Article, User, model_loader
 from ..rows import make_article, make_user
@@ -15,13 +15,10 @@ from .clients import AsyncApi, SyncApi
 from .connections import BASE_URL, async_api, sync_api
 from .server import FakeServer
 
+# one builder for sync and async clients
 retrying = RestBuilder(
     response_body_loader=model_loader,
-    exchange_middleware=[RetryUnavailable(2)],
-)
-async_retrying = RestBuilder(
-    response_body_loader=model_loader,
-    exchange_middleware=[AsyncRetryUnavailable(2)],
+    middleware=[RetryUnavailable(2)],
 )
 
 
@@ -32,7 +29,7 @@ class RetryingApi(HttpxClient):
 
 
 class AsyncRetryingApi(AsyncHttpxClient):
-    @async_retrying.get("articles")
+    @retrying.get("articles")
     async def get_articles(
         self,
         offset: int = 0,

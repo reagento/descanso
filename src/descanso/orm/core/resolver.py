@@ -1,13 +1,11 @@
-"""Execution of loading plans through client methods."""
+"""Execution of loading plans through client methods.
 
-from collections.abc import (
-    Awaitable,
-    Callable,
-    Coroutine,
-    Iterable,
-    Mapping,
-    Sequence,
-)
+`LoadRelationships` and `AsyncLoadRelationships` are middleware creating
+the result of a prepared response together with its related models.
+"""
+
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from dataclasses import dataclass
 from inspect import getattr_static
 from typing import TypeVar, get_args, get_origin
 
@@ -20,15 +18,16 @@ from descanso.orm.core.errors import (
     AsyncMethodError,
     ClientNotFoundError,
     PrimaryKeyLoaderError,
+    SyncMethodError,
     UnmappedTypeError,
     UnsupportedMethodError,
     UnsupportedModelError,
 )
 from descanso.orm.core.fetch.loader import Loader, PageReader
 from descanso.orm.core.fetch.prepared import (
+    AsyncPreparedMethod,
     PreparedMethod,
     PreparedResponse,
-    RecordModelCheck,
 )
 
 _T = TypeVar("_T")
@@ -59,12 +58,12 @@ class BaseResolver:
             raise ClientNotFoundError(None, cls, [])
         return self._clients[cls]
 
-    def _roots(
+    def roots(
         self,
-        method: PreparedMethod,
+        method: object,
         prepared: Prepared,
     ) -> tuple[LoadingPlan[object], bool] | None:
-        """Return the loading plan of root models and if the result is a list.
+        """Return the loading plan of root models and if it is a list.
 
         Returns None if the result is not mapped.
         """
@@ -100,7 +99,7 @@ class BaseResolver:
             raise PrimaryKeyLoaderError(model, mapper.primary_key)
         return mapper, loader
 
-    def _method_for(self, loader: Loader) -> PreparedMethod:
+    def _bound_method(self, loader: Loader) -> object:
         """Return the loader method bound to its client."""
         classes = list(self._clients) if loader.client is None else [
             loader.client,
@@ -120,20 +119,11 @@ class BaseResolver:
                 [cls for cls, _ in owners],
             )
         cls, name = owners[0]
-        method = getattr(self._clients[cls], name)
-        if not isinstance(method, PreparedMethod):
-            raise UnsupportedMethodError(loader.method)
-        return method
+        return getattr(self._clients[cls], name)
 
 
-def check_model(
-    method: PreparedMethod,
-    prepared: Prepared,
-    model: type,
-) -> None:
-    """Fail before plan if the response cannot create the models."""
-    if not isinstance(prepared, RecordModelCheck):
-        return
+def check_model(method: object, prepared: Prepared, model: type) -> None:
+    """Fail before loading if the response cannot create the models."""
     if not prepared.can_complete_record(model):
         raise UnsupportedModelError(method, model)
 
@@ -154,23 +144,25 @@ def model_with_key(
 class Resolver(BaseResolver):
     """Resolver calling methods of sync clients."""
 
-    def complete(
+    def method(self, attribute: object) -> PreparedMethod | None:
+        """Return the attribute of a client if it is a usable method.
+
+        Async methods are rejected, None is returned for other attributes.
+        """
+        if isinstance(attribute, PreparedMethod):
+            return attribute
+        if isinstance(attribute, AsyncPreparedMethod):
+            raise AsyncMethodError(attribute)
+        return None
+
+    def prepare(
         self,
         method: PreparedMethod,
-        prepared: Prepared,
-        call_next: Callable[[Prepared], object],
-    ) -> object:
-        """Middleware completing the response of the method.
-
-        Mapped results are created with their relationships, other results
-        are created by `call_next`.
-        """
-        roots = self._roots(method, prepared)
-        if roots is None:
-            return call_next(prepared)
-        plan, many = roots
-        models = self._complete(plan)
-        return models if many else models[0]
+        args: Sequence[object],
+        kwargs: Mapping[str, object],
+    ) -> Prepared:
+        """Request data with the method."""
+        return method.prepare(*args, **kwargs)
 
     def get(self, model: type[_T], key: object) -> _T | None:
         """Return the model by primary key, load it if it is unknown."""
@@ -179,10 +171,11 @@ class Resolver(BaseResolver):
             return known
         mapper, loader = self._primary_loader(model)
         records = self._read(loader.readers_for_keys([key]), model)
-        models = self._complete(self._plan(model, records))
+        models = self.load(self._plan(model, records))
         return model_with_key(mapper, models, records, key)
 
-    def _complete(self, plan: LoadingPlan[_T]) -> list[_T]:
+    def load(self, plan: LoadingPlan[_T]) -> list[_T]:
+        """Request related models of the plan, return its models."""
         while (request := plan.next_request()) is not None:
             loader = request.mapper.loaders[request.key]
             readers = loader.readers_for_keys(request.values)
@@ -197,7 +190,7 @@ class Resolver(BaseResolver):
         """Return records of all pages, their responses create the model."""
         records: list[FetchedRecord] = []
         for reader in readers:
-            method = self._method_for(reader.loader)
+            method = self._loader_method(reader.loader)
             while (call := reader.next_call()) is not None:
                 args, kwargs = call
                 prepared = self.prepare(method, args, kwargs)
@@ -206,41 +199,35 @@ class Resolver(BaseResolver):
             records.extend(reader.records)
         return records
 
-    def prepare(
-        self,
-        method: PreparedMethod,
-        args: Sequence[object],
-        kwargs: Mapping[str, object],
-    ) -> Prepared:
-        """Request data with the method, async methods are rejected."""
-        prepared = method.prepare(*args, **kwargs)
-        if isinstance(prepared, Awaitable):
-            if isinstance(prepared, Coroutine):
-                prepared.close()
-            raise AsyncMethodError(method)
-        return prepared
+    def _loader_method(self, loader: Loader) -> PreparedMethod:
+        method = self.method(self._bound_method(loader))
+        if method is None:
+            raise UnsupportedMethodError(loader.method)
+        return method
 
 
 class AsyncResolver(BaseResolver):
-    """Resolver calling methods of async clients, sync ones are allowed."""
+    """Resolver calling methods of async clients."""
 
-    async def complete(
-        self,
-        method: PreparedMethod,
-        prepared: Prepared,
-        call_next: Callable[[Prepared], Awaitable[object]],
-    ) -> object:
-        """Middleware completing the response of the method.
+    def method(self, attribute: object) -> AsyncPreparedMethod | None:
+        """Return the attribute of a client if it is a usable method.
 
-        Mapped results are created with their relationships, other results
-        are created by `call_next`.
+        Sync methods are rejected, None is returned for other attributes.
         """
-        roots = self._roots(method, prepared)
-        if roots is None:
-            return await call_next(prepared)
-        plan, many = roots
-        models = await self._complete(plan)
-        return models if many else models[0]
+        if isinstance(attribute, AsyncPreparedMethod):
+            return attribute
+        if isinstance(attribute, PreparedMethod):
+            raise SyncMethodError(attribute)
+        return None
+
+    async def prepare(
+        self,
+        method: AsyncPreparedMethod,
+        args: Sequence[object],
+        kwargs: Mapping[str, object],
+    ) -> Prepared:
+        """Request data with the method."""
+        return await method.prepare_async(*args, **kwargs)
 
     async def get(self, model: type[_T], key: object) -> _T | None:
         """Return the model by primary key, load it if it is unknown."""
@@ -248,14 +235,12 @@ class AsyncResolver(BaseResolver):
         if known is not None:
             return known
         mapper, loader = self._primary_loader(model)
-        records = await self._read(
-            loader.readers_for_keys([key]),
-            model,
-        )
-        models = await self._complete(self._plan(model, records))
+        records = await self._read(loader.readers_for_keys([key]), model)
+        models = await self.load(self._plan(model, records))
         return model_with_key(mapper, models, records, key)
 
-    async def _complete(self, plan: LoadingPlan[_T]) -> list[_T]:
+    async def load(self, plan: LoadingPlan[_T]) -> list[_T]:
+        """Request related models of the plan, return its models."""
         while (request := plan.next_request()) is not None:
             loader = request.mapper.loaders[request.key]
             readers = loader.readers_for_keys(request.values)
@@ -271,7 +256,7 @@ class AsyncResolver(BaseResolver):
         """Return records of all pages, their responses create the model."""
         records: list[FetchedRecord] = []
         for reader in readers:
-            method = self._method_for(reader.loader)
+            method = self._loader_method(reader.loader)
             while (call := reader.next_call()) is not None:
                 args, kwargs = call
                 prepared = await self.prepare(method, args, kwargs)
@@ -280,14 +265,52 @@ class AsyncResolver(BaseResolver):
             records.extend(reader.records)
         return records
 
-    async def prepare(
+    def _loader_method(self, loader: Loader) -> AsyncPreparedMethod:
+        method = self.method(self._bound_method(loader))
+        if method is None:
+            raise UnsupportedMethodError(loader.method)
+        return method
+
+
+@dataclass(frozen=True, slots=True)
+class LoadRelationships:
+    """Middleware creating a mapped result with its related models.
+
+    It wraps the step creating the result of a prepared response, other
+    results are created by `call_next`. `method` is the called method.
+    """
+
+    resolver: Resolver
+    method: object
+
+    def __call__(
         self,
-        method: PreparedMethod,
-        args: Sequence[object],
-        kwargs: Mapping[str, object],
-    ) -> Prepared:
-        """Request data with the method, it may be sync or async."""
-        prepared = method.prepare(*args, **kwargs)
-        if isinstance(prepared, Awaitable):
-            return await prepared
-        return prepared
+        prepared: Prepared,
+        call_next: Callable[[Prepared], object],
+    ) -> object:
+        roots = self.resolver.roots(self.method, prepared)
+        if roots is None:
+            return call_next(prepared)
+        plan, many = roots
+        models = self.resolver.load(plan)
+        return models if many else models[0]
+
+
+@dataclass(frozen=True, slots=True)
+class AsyncLoadRelationships:
+    """Async version of `LoadRelationships`."""
+
+    resolver: AsyncResolver
+    method: object
+
+    async def __call__(
+        self,
+        prepared: Prepared,
+        call_next: Callable[[Prepared], Awaitable[object]],
+    ) -> object:
+        roots = self.resolver.roots(self.method, prepared)
+        if roots is None:
+            return await call_next(prepared)
+        plan, many = roots
+        models = await self.resolver.load(plan)
+        return models if many else models[0]

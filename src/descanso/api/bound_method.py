@@ -93,8 +93,8 @@ class BoundSyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
 class BoundAsyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
     """Method of an async client.
 
-    Await a call to get the result. `prepare()` returns decoded data and
-    creates the result later, after the response is released.
+    Await a call to get the result. `prepare_async()` returns decoded data
+    and creates the result later, after the response is released.
     """
 
     __slots__ = ("_argument_resolver", "_client", "_pipeline")
@@ -128,7 +128,7 @@ class BoundAsyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
         result: _MethodResultT = response.body
         return result
 
-    async def prepare(
+    async def prepare_async(
         self,
         *args: _MethodParamSpec.args,
         **kwargs: _MethodParamSpec.kwargs,
