@@ -3,20 +3,17 @@
 from collections.abc import Awaitable, Callable
 from functools import partial
 from inspect import iscoroutinefunction, signature
-from types import GenericAlias
 from typing import (
     Concatenate,
     Generic,
     ParamSpec,
     TypeGuard,
     TypeVar,
-    get_args,
     get_origin,
     get_type_hints,
     overload,
 )
 
-from descanso.orm.core.fetch.batch import Batch
 from descanso.orm.core.fetch.prepared import PreparedResponse
 
 _ResultT = TypeVar("_ResultT")
@@ -36,7 +33,6 @@ class SyncBatchMethod(Generic[_ClientT, _ParamSpec, _ResultT]):
     ) -> None:
         self.func = func
         self.signature = signature(func)
-        self.result_type = declared_result(func)
 
     @overload
     def __get__(
@@ -59,10 +55,7 @@ class SyncBatchMethod(Generic[_ClientT, _ParamSpec, _ResultT]):
     ) -> object:
         if instance is None:
             return self
-        return BoundSyncBatchMethod(
-            partial(self.func, instance),
-            self.result_type,
-        )
+        return BoundSyncBatchMethod(partial(self.func, instance))
 
 
 class BoundSyncBatchMethod(Generic[_ParamSpec, _ResultT]):
@@ -71,10 +64,8 @@ class BoundSyncBatchMethod(Generic[_ParamSpec, _ResultT]):
     def __init__(
         self,
         prepare: Callable[_ParamSpec, PreparedResponse[_ResultT]],
-        result_type: object,
     ) -> None:
         self._prepare = prepare
-        self.result_type = result_type
 
     def __call__(
         self,
@@ -103,7 +94,6 @@ class AsyncBatchMethod(Generic[_ClientT, _ParamSpec, _ResultT]):
     ) -> None:
         self.func = func
         self.signature = signature(func)
-        self.result_type = declared_result(func)
 
     @overload
     def __get__(
@@ -126,10 +116,7 @@ class AsyncBatchMethod(Generic[_ClientT, _ParamSpec, _ResultT]):
     ) -> object:
         if instance is None:
             return self
-        return BoundAsyncBatchMethod(
-            partial(self.func, instance),
-            self.result_type,
-        )
+        return BoundAsyncBatchMethod(partial(self.func, instance))
 
 
 class BoundAsyncBatchMethod(Generic[_ParamSpec, _ResultT]):
@@ -138,10 +125,8 @@ class BoundAsyncBatchMethod(Generic[_ParamSpec, _ResultT]):
     def __init__(
         self,
         prepare: Callable[_ParamSpec, Awaitable[PreparedResponse[_ResultT]]],
-        result_type: object,
     ) -> None:
         self._prepare = prepare
-        self.result_type = result_type
 
     async def __call__(
         self,
@@ -226,15 +211,3 @@ def is_awaitable_type(type_: object) -> bool:
     """Check if the type is awaitable, such as `Task[T]` or its subclass."""
     origin = get_origin(type_) or type_
     return isinstance(origin, type) and issubclass(origin, Awaitable)
-
-
-def declared_result(func: Callable[..., object]) -> object:
-    """Return `list[Model]` for methods annotated as returning a batch."""
-    returned = get_type_hints(func).get("return")
-    if is_awaitable_type(returned):
-        arguments = get_args(returned)
-        returned = arguments[-1] if arguments else None
-    if get_origin(returned) is Batch:
-        return GenericAlias(list, get_args(returned))
-    return object
-

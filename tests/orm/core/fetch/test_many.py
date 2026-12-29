@@ -63,8 +63,6 @@ async def test_method_returning_awaitable():
     assert await table.forward_users() == [User(1, "user1")]
     assert await table.schedule_users() == [User(1, "user1")]
     assert await table.future_users() == [User(1, "user1")]
-    assert table.forward_users.result_type == list[User]
-    assert table.schedule_users.result_type == list[User]
 
 
 def test_prepare():
@@ -72,11 +70,3 @@ def test_prepare():
 
     assert batch.data == ROWS
     assert batch.result_type == list[User]
-
-
-def test_declared_result():
-    table = UsersTable()
-
-    assert table.get_users.result_type == list[User]
-    assert table.get_users_async.result_type == list[User]
-    assert table.get_decoded.result_type is object

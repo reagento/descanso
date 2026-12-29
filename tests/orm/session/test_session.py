@@ -198,6 +198,19 @@ def test_response_type_override_to_mapped_model(
     assert result == Post(1, PostMetadata("ru", User(2, "user2")))
 
 
+def test_unmapped_annotation_overridden_to_mapped_model(
+    session: Session,
+    db: Database,
+):
+    db.digest = {"id": 1, "metadata": {"author_id": 2, "language": "ru"}}
+
+    result = session[SyncApi].get_digest_like(response_type=Post)
+
+    assert isinstance(result, Post)
+    assert result == Post(1, PostMetadata("ru", User(2, "user2")))
+    assert session.get(User, 2) is result.metadata.author
+
+
 def test_client_response_type_override(db: Database, mappers: Registry):
     db.digest = {"id": 1, "featured": [{"id": 3}]}
     override = Extra(EXTRA_RESPONSE_TYPE, lambda: dict)

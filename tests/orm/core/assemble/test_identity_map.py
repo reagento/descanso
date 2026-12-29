@@ -7,7 +7,7 @@ from descanso.orm.core.resolver import Resolver
 from ...database import Database
 from ...models import Article
 from ...store import Echo, Store
-from ..roots import resolve_all, resolve_one
+from ..roots import call, resolve_all, resolve_one
 
 
 def test_same_entity_is_reused(resolver: Resolver, db: Database):
@@ -46,7 +46,7 @@ def test_identity_maps_are_isolated(store: Store, mappers: Registry):
     )
     root = Echo(store.db.articles[0], Article)
 
-    article = first.call(root)
+    article = call(first, root)
 
-    assert article == second.call(root)
-    assert article is not second.call(root)
+    assert article == call(second, root)
+    assert article is not call(second, root)

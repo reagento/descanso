@@ -73,6 +73,13 @@ class Api:
     def get_digest_as(self, response_type: type) -> Digest:
         """Return a digest loaded as the requested type."""
 
+    @rest.get(
+        "digest",
+        Extra(EXTRA_RESPONSE_TYPE, lambda response_type: response_type),
+    )
+    def get_digest_like(self, response_type: type) -> object:
+        """Return a digest of any type, declared as unmapped."""
+
     @rest.get("users/count")
     def count_users(self) -> int:
         """Method without mapped models."""

@@ -12,7 +12,7 @@ from uuid import uuid4
 
 from descanso.client import Dumper, Loader
 from descanso.fields import FieldDestination, FieldIn, FieldOut
-from descanso.method_pipeline import MethodPipeline
+from descanso.method_pipeline import ExchangeMiddleware, MethodPipeline
 from descanso.method_spec import MethodSpec
 from descanso.request import (
     BaseRequestTransformer,
@@ -250,6 +250,7 @@ class BuilderParams(TypedDict, total=False):
     response_body_loader: Loader | None
     response_body_pre_load: ResponseTransformer | None
     error_raiser: ResponseTransformer | None
+    exchange_middleware: Sequence[ExchangeMiddleware]
     json_rpc_error_raiser: ResponseTransformer | None
 
 
@@ -406,6 +407,9 @@ class JsonRPCBuilder:
         )
         self._add_default_request_body_transformers(spec)
         self._add_default_response_transformers(spec)
+        spec.exchange_middleware = tuple(
+            self.params.get("exchange_middleware", ()),
+        )
         return MethodBinder(spec)
 
     @overload

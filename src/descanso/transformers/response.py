@@ -135,12 +135,14 @@ class ErrorRaiser(BaseResponseTransformer):
                     status_code=response.status_code,
                     status_text=response.status_text,
                     body=response.body,
+                    request=request,
                 )
 
             raise ClientError(
                 status_code=response.status_code,
                 status_text=response.status_text,
                 body=response.body,
+                request=request,
             )
         return response
 

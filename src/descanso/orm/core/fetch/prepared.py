@@ -59,11 +59,6 @@ class PreparedMethod(Protocol):
     """Method of a client instance supporting prepared responses."""
 
     @property
-    def result_type(self) -> object:
-        """Declared type of the result."""
-        raise NotImplementedError
-
-    @property
     def prepare(
         self,
     ) -> Callable[

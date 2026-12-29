@@ -1,8 +1,15 @@
-"""Execution of plan plans through client methods."""
+"""Execution of loading plans through client methods."""
 
-from collections.abc import Awaitable, Coroutine, Iterable, Mapping, Sequence
+from collections.abc import (
+    Awaitable,
+    Callable,
+    Coroutine,
+    Iterable,
+    Mapping,
+    Sequence,
+)
 from inspect import getattr_static
-from typing import TypeGuard, TypeVar, get_args, get_origin
+from typing import TypeVar, get_args, get_origin
 
 from descanso.orm.core._records import FetchedRecord, as_list, fetched_records
 from descanso.orm.core.assemble._plan import LoadingPlan
@@ -51,13 +58,6 @@ class BaseResolver:
         if cls not in self._clients:
             raise ClientNotFoundError(None, cls, [])
         return self._clients[cls]
-
-    def completes(self, method: object) -> TypeGuard[PreparedMethod]:
-        """Check if relationships of the method result can be loaded."""
-        return (
-            isinstance(method, PreparedMethod)
-            and self._mapping_of(method.result_type) is not None
-        )
 
     def _roots(
         self,
@@ -154,18 +154,20 @@ def model_with_key(
 class Resolver(BaseResolver):
     """Resolver calling methods of sync clients."""
 
-    def call(
+    def complete(
         self,
         method: PreparedMethod,
-        /,
-        *args: object,
-        **kwargs: object,
+        prepared: Prepared,
+        call_next: Callable[[Prepared], object],
     ) -> object:
-        """Call the method and load relationships of its result."""
-        prepared = self._prepare(method, args, kwargs)
+        """Middleware completing the response of the method.
+
+        Mapped results are created with their relationships, other results
+        are created by `call_next`.
+        """
         roots = self._roots(method, prepared)
         if roots is None:
-            return prepared.complete()
+            return call_next(prepared)
         plan, many = roots
         models = self._complete(plan)
         return models if many else models[0]
@@ -198,18 +200,19 @@ class Resolver(BaseResolver):
             method = self._method_for(reader.loader)
             while (call := reader.next_call()) is not None:
                 args, kwargs = call
-                prepared = self._prepare(method, args, kwargs)
+                prepared = self.prepare(method, args, kwargs)
                 check_model(method, prepared, model)
                 reader.accept(prepared)
             records.extend(reader.records)
         return records
 
-    def _prepare(
+    def prepare(
         self,
         method: PreparedMethod,
         args: Sequence[object],
         kwargs: Mapping[str, object],
     ) -> Prepared:
+        """Request data with the method, async methods are rejected."""
         prepared = method.prepare(*args, **kwargs)
         if isinstance(prepared, Awaitable):
             if isinstance(prepared, Coroutine):
@@ -221,18 +224,20 @@ class Resolver(BaseResolver):
 class AsyncResolver(BaseResolver):
     """Resolver calling methods of async clients, sync ones are allowed."""
 
-    async def call(
+    async def complete(
         self,
         method: PreparedMethod,
-        /,
-        *args: object,
-        **kwargs: object,
+        prepared: Prepared,
+        call_next: Callable[[Prepared], Awaitable[object]],
     ) -> object:
-        """Call the method and load relationships of its result."""
-        prepared = await self._prepare(method, args, kwargs)
+        """Middleware completing the response of the method.
+
+        Mapped results are created with their relationships, other results
+        are created by `call_next`.
+        """
         roots = self._roots(method, prepared)
         if roots is None:
-            return prepared.complete()
+            return await call_next(prepared)
         plan, many = roots
         models = await self._complete(plan)
         return models if many else models[0]
@@ -269,18 +274,19 @@ class AsyncResolver(BaseResolver):
             method = self._method_for(reader.loader)
             while (call := reader.next_call()) is not None:
                 args, kwargs = call
-                prepared = await self._prepare(method, args, kwargs)
+                prepared = await self.prepare(method, args, kwargs)
                 check_model(method, prepared, model)
                 reader.accept(prepared)
             records.extend(reader.records)
         return records
 
-    async def _prepare(
+    async def prepare(
         self,
         method: PreparedMethod,
         args: Sequence[object],
         kwargs: Mapping[str, object],
     ) -> Prepared:
+        """Request data with the method, it may be sync or async."""
         prepared = method.prepare(*args, **kwargs)
         if isinstance(prepared, Awaitable):
             return await prepared

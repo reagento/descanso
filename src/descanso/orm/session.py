@@ -1,51 +1,90 @@
-"""Sessions binding mappers to client instances."""
+"""Sessions binding mappers to client instances.
 
-from collections.abc import Mapping
+A call through a session prepares the response of the method, then the
+step creating the result is wrapped with loading of relationships.
+"""
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from functools import partial
 from typing import TypeVar
 
+from descanso.middleware import Around
 from descanso.orm.core.assemble.identity_map import IdentityMap
 from descanso.orm.core.declare.registry import Registry
+from descanso.orm.core.fetch.prepared import PreparedMethod, PreparedResponse
 from descanso.orm.core.resolver import AsyncResolver, Resolver
+
+Prepared = PreparedResponse[object]
 
 _T = TypeVar("_T")
 _ClientT = TypeVar("_ClientT")
 
 
+def complete(prepared: Prepared) -> object:
+    """Step creating the result of the response as the method does it."""
+    return prepared.complete()
+
+
+async def acomplete(prepared: Prepared) -> object:
+    """Async step creating the result as the method does it."""
+    return prepared.complete()
+
+
+@dataclass(frozen=True, slots=True)
+class RootCall:
+    """Call of a client method through a sync session.
+
+    The response is prepared first, then completed by the resolver.
+    """
+
+    resolver: Resolver
+    method: PreparedMethod
+
+    def __call__(self, *args: object, **kwargs: object) -> object:
+        prepared = self.resolver.prepare(self.method, args, kwargs)
+        load_relationships = partial(self.resolver.complete, self.method)
+        return Around(complete, load_relationships)(prepared)
+
+
+@dataclass(frozen=True, slots=True)
+class AsyncRootCall:
+    """Call of a client method through an async session.
+
+    The response is prepared first, then completed by the resolver.
+    """
+
+    resolver: AsyncResolver
+    method: PreparedMethod
+
+    async def __call__(self, *args: object, **kwargs: object) -> object:
+        prepared = await self.resolver.prepare(self.method, args, kwargs)
+        load_relationships = partial(self.resolver.complete, self.method)
+        return await Around(acomplete, load_relationships)(prepared)
+
+
 class ClientProxy:
     """Client whose methods load relationships of mapped results.
 
-    Methods returning a mapped model or a list of them are called through
-    the session resolver, other attributes are taken from the client.
+    Methods supporting prepared responses are called with `root_call`,
+    other attributes are taken from the client.
     """
 
-    __slots__ = ("_client", "_resolver")
+    __slots__ = ("_client", "_root_call")
 
     def __init__(
         self,
         client: object,
-        resolver: Resolver | AsyncResolver,
+        root_call: Callable[[PreparedMethod], object],
     ) -> None:
         self._client = client
-        self._resolver = resolver
+        self._root_call = root_call
 
     def __getattr__(self, name: str) -> object:
         attribute = getattr(self._client, name)
-        if not self._resolver.completes(attribute):
+        if not isinstance(attribute, PreparedMethod):
             return attribute
-        return partial(self._resolver.call, attribute)
-
-
-def client_proxy(
-    resolver: Resolver | AsyncResolver,
-    cls: type[_ClientT],
-) -> _ClientT:
-    """Return the proxy of the client typed as the client."""
-    # the proxy has all methods of the client with the same signatures
-    return ClientProxy(  # type: ignore[return-value]
-        resolver.client(cls),
-        resolver,
-    )
+        return self._root_call(attribute)
 
 
 class Session:
@@ -67,7 +106,10 @@ class Session:
         self._resolver = Resolver(registry, clients, self.identity_map)
 
     def __getitem__(self, cls: type[_ClientT]) -> _ClientT:
-        return client_proxy(self._resolver, cls)
+        client = self._resolver.client(cls)
+        root_call = partial(RootCall, self._resolver)
+        # the proxy has all methods of the client with the same signatures
+        return ClientProxy(client, root_call)  # type: ignore[return-value]
 
     def get(self, model: type[_T], key: object) -> _T | None:
         """Return the model by primary key or None if it is not found.
@@ -93,7 +135,10 @@ class AsyncSession:
         self._resolver = AsyncResolver(registry, clients, self.identity_map)
 
     def __getitem__(self, cls: type[_ClientT]) -> _ClientT:
-        return client_proxy(self._resolver, cls)
+        client = self._resolver.client(cls)
+        root_call = partial(AsyncRootCall, self._resolver)
+        # the proxy has all methods of the client with the same signatures
+        return ClientProxy(client, root_call)  # type: ignore[return-value]
 
     async def get(self, model: type[_T], key: object) -> _T | None:
         """Return the model by primary key or None if it is not found.

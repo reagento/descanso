@@ -1,15 +1,9 @@
 from typing import Concatenate, Generic, ParamSpec, TypeVar
 
-from descanso.client import (
-    AsyncClient,
-    AsyncResponseWrapper,
-    BaseClient,
-    SyncClient,
-    SyncResponseWrapper,
-)
+from descanso.client import AsyncClient, BaseClient, SyncClient
 from descanso.method_pipeline import MethodPipeline
 from descanso.request import HttpRequest
-from descanso.response import HttpResponse
+from .attempt import afetch, fetch
 from .call_arguments import CallArgumentsResolver
 from .prepared_response import PreparedResponse
 
@@ -42,126 +36,6 @@ def make_request(
     return request
 
 
-def make_response_sync(
-    client: BaseClient,
-    pipeline: MethodPipeline[_MethodParamSpec, _MethodResultT],
-    request: HttpRequest,
-    response: SyncResponseWrapper,
-    args: dict[str, object],
-    *,
-    load_result: bool = True,
-) -> HttpResponse:
-    """Return the response processed by transformers.
-
-    The body is loaded first if `load_result` is false: prepared data must
-    stay available after the response is released.
-    """
-    current: HttpResponse = response
-    loaded = not load_result
-    if loaded:
-        response.load_body()
-    for transformer in pipeline.response_transformers:
-        if not loaded and transformer.need_response_body(current):
-            response.load_body()
-            loaded = True
-        current = transformer.transform_response(
-            pipeline,
-            pipeline.fields_in,
-            pipeline.fields_out,
-            args,
-            request,
-            current,
-        )
-    loader = pipeline.result_loader
-    if load_result and loader is not None:
-        current = loader.transform_response(
-            pipeline,
-            pipeline.fields_in,
-            pipeline.fields_out,
-            args,
-            request,
-            current,
-        )
-    for transformer in client.response_transformers:
-        if not loaded and transformer.need_response_body(current):
-            response.load_body()
-            loaded = True
-        current = transformer.transform_response(
-            pipeline,
-            pipeline.fields_in,
-            pipeline.fields_out,
-            args,
-            request,
-            current,
-        )
-    return current
-
-
-async def make_response_async(
-    client: BaseClient,
-    pipeline: MethodPipeline[_MethodParamSpec, _MethodResultT],
-    request: HttpRequest,
-    response: AsyncResponseWrapper,
-    args: dict[str, object],
-    *,
-    load_result: bool = True,
-) -> HttpResponse:
-    """Return the response processed by transformers.
-
-    The body is loaded first if `load_result` is false: prepared data must
-    stay available after the response is released.
-    """
-    current: HttpResponse = response
-    loaded = not load_result
-    if loaded:
-        await response.aload_body()
-    for transformer in pipeline.response_transformers:
-        if not loaded and transformer.need_response_body(current):
-            await response.aload_body()
-            loaded = True
-        current = transformer.transform_response(
-            pipeline,
-            pipeline.fields_in,
-            pipeline.fields_out,
-            args,
-            request,
-            current,
-        )
-    loader = pipeline.result_loader
-    if load_result and loader is not None:
-        current = loader.transform_response(
-            pipeline,
-            pipeline.fields_in,
-            pipeline.fields_out,
-            args,
-            request,
-            current,
-        )
-    for transformer in client.response_transformers:
-        if not loaded and transformer.need_response_body(current):
-            await response.aload_body()
-            loaded = True
-        current = transformer.transform_response(
-            pipeline,
-            pipeline.fields_in,
-            pipeline.fields_out,
-            args,
-            request,
-            current,
-        )
-    return current
-
-
-def need_response_body(
-    pipeline: MethodPipeline[_MethodParamSpec, _MethodResultT],
-    response: HttpResponse,
-) -> bool:
-    for transformer in pipeline.response_transformers:
-        if transformer.need_response_body(response):
-            return True
-    return False
-
-
 class BoundSyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
     """Method of a sync client.
 
@@ -184,11 +58,6 @@ class BoundSyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
         self._client = client
         self._argument_resolver = argument_resolver
 
-    @property
-    def result_type(self) -> object:
-        """Declared type of the result."""
-        return self._pipeline.result_type
-
     def __call__(
         self,
         *args: _MethodParamSpec.args,
@@ -199,14 +68,10 @@ class BoundSyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
             kwargs,
         )
         request = make_request(self._client, self._pipeline, arguments)
-        with self._client.send_request(request) as response:
-            result: _MethodResultT = make_response_sync(
-                self._client,
-                self._pipeline,
-                request,
-                response,
-                arguments,
-            ).body
+        _, response = fetch(
+            self._pipeline, self._client, request, arguments, prepare=False,
+        )
+        result: _MethodResultT = response.body
         return result
 
     def prepare(
@@ -219,16 +84,10 @@ class BoundSyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
             kwargs,
         )
         request = make_request(self._client, self._pipeline, arguments)
-        with self._client.send_request(request) as response:
-            processed = make_response_sync(
-                self._client,
-                self._pipeline,
-                request,
-                response,
-                arguments,
-                load_result=False,
-            )
-        return PreparedResponse(self._pipeline, request, processed, arguments)
+        sent, response = fetch(
+            self._pipeline, self._client, request, arguments, prepare=True,
+        )
+        return PreparedResponse(self._pipeline, sent, response, arguments)
 
 
 class BoundAsyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
@@ -253,11 +112,6 @@ class BoundAsyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
         self._client = client
         self._argument_resolver = argument_resolver
 
-    @property
-    def result_type(self) -> object:
-        """Declared type of the result."""
-        return self._pipeline.result_type
-
     async def __call__(
         self,
         *args: _MethodParamSpec.args,
@@ -268,15 +122,10 @@ class BoundAsyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
             kwargs,
         )
         request = make_request(self._client, self._pipeline, arguments)
-        async with self._client.asend_request(request) as response:
-            processed = await make_response_async(
-                self._client,
-                self._pipeline,
-                request,
-                response,
-                arguments,
-            )
-        result: _MethodResultT = processed.body
+        _, response = await afetch(
+            self._pipeline, self._client, request, arguments, prepare=False,
+        )
+        result: _MethodResultT = response.body
         return result
 
     async def prepare(
@@ -289,13 +138,7 @@ class BoundAsyncMethod(Generic[_MethodParamSpec, _MethodResultT]):
             kwargs,
         )
         request = make_request(self._client, self._pipeline, arguments)
-        async with self._client.asend_request(request) as response:
-            processed = await make_response_async(
-                self._client,
-                self._pipeline,
-                request,
-                response,
-                arguments,
-                load_result=False,
-            )
-        return PreparedResponse(self._pipeline, request, processed, arguments)
+        sent, response = await afetch(
+            self._pipeline, self._client, request, arguments, prepare=True,
+        )
+        return PreparedResponse(self._pipeline, sent, response, arguments)

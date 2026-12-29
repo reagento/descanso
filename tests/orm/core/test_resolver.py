@@ -21,7 +21,7 @@ from descanso.orm.core.resolver import AsyncResolver, Resolver
 from ..database import Database
 from ..models import Article, Invite, Post, PostMetadata, Tag, User
 from ..store import Decoded, Store, users_batch
-from .roots import resolve_all, resolve_one
+from .roots import call, resolve_all, resolve_one
 
 
 class UsersTable:
@@ -113,7 +113,7 @@ def test_root_from_batch_method(
     store: Store,
     expected_articles: list[Article],
 ):
-    articles = resolver.call(store.get_articles)
+    articles = call(resolver, store.get_articles)
 
     assert articles == expected_articles
 

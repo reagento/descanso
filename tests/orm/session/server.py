@@ -24,7 +24,12 @@ class FakeServer:
         }
 
     def handle(self, request: Request) -> Response:
+        """Answer 503 while `unavailable` of the database has the path."""
         path = request.url.path.strip("/")
+        if self._db.unavailable[path]:
+            self._db.unavailable[path] -= 1
+            self._db.calls[f"{path} unavailable"] += 1
+            return Response(503)
         try:
             if path == "rpc":
                 body = self._rpc(json.loads(request.content))

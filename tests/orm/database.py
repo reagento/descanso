@@ -23,6 +23,7 @@ class Database:
     digest: dict[str, object] = field(default_factory=dict)
     groups: list[list[dict[str, object]]] = field(default_factory=list)
     failing_offsets: set[int] = field(default_factory=set)
+    unavailable: Counter[str] = field(default_factory=Counter)
     overstated_total: int = 0
     max_page_size: int = 1000
     max_calls: int = 1000

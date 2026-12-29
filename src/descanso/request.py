@@ -38,6 +38,15 @@ class HttpRequest:
     method: str = "GET"
 
 
+def is_repeatable(request: HttpRequest) -> bool:
+    """Check if the request is a GET request without a body and files."""
+    return (
+        request.method.upper() == "GET"
+        and request.body is None
+        and not request.files
+    )
+
+
 def get_last_extra(
     request: HttpRequest,
     name: str,

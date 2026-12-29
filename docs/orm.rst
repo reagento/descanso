@@ -418,9 +418,8 @@ creating a model from a row with ready related objects.
 
 Add the client to the session:
 ``clients={Client: client, UsersTable: UsersTable()}``. Calls such as
-``session[UsersTable].by_ids([42])`` load relationships of users too, if
-the method is annotated as ``-> Batch[User]``. ``UsersTable().by_ids([42])``
-returns users at once. Async methods work with
+``session[UsersTable].by_ids([42])`` load relationships of users too, and
+``UsersTable().by_ids([42])`` returns users at once. Async methods work with
 ``AsyncSession``.
 
 A session finds the client by the class containing the method. If several
@@ -431,8 +430,10 @@ Details
 ====================================
 
 * **What is loaded.** Descanso methods and ``many`` methods called through
-  a session load relationships if their declared result is a mapped model
-  or a list of them. Other methods and attributes work as on the client.
+  a session load relationships if the type of their result is a mapped
+  model or a list of them, ``EXTRA_RESPONSE_TYPE`` of a call included.
+  Other results are created as by the client, other attributes are taken
+  from the client.
 * **Primary key.** It is ``id`` by default, pass ``primary_key`` to
   ``map_imperatively()`` to change it. Models with the same class and
   primary key are the same object, even if they come from different sources.
@@ -442,11 +443,8 @@ Details
   ``Batch``. Extra fields of the response, such as ``author_id``, are passed
   to it too.
 * **Response transformers** of a client run before the response body
-  loader when a session prepares a Descanso response for loading
-  relationships, so they receive decoded JSON. On ordinary calls they run
-  after it.
-* **Response type.** If ``EXTRA_RESPONSE_TYPE`` of a call chooses an
-  unmapped type, the result is created without loading relationships.
+  loader in calls through a session, so they receive decoded JSON. In
+  direct calls they run after it.
 * **Failures.** If any request or model creation fails, nothing of this call
   is cached. Cached models are not updated by new responses.
 * **Errors.** ``ConfigurationError`` subclasses report a wrong mapping,

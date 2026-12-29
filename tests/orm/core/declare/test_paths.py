@@ -15,6 +15,7 @@ from descanso.orm import (
     remote,
 )
 from descanso.orm.core.resolver import Resolver
+from ..roots import call
 
 
 @dataclass(frozen=True)
@@ -65,4 +66,4 @@ def test_underscored_field_names():
     table = OwnersTable()
     resolver = Resolver(mappers, {OwnersTable: table}, IdentityMap())
 
-    assert resolver.call(table.items) == [Item(1, Owner("owner5"))]
+    assert call(resolver, table.items) == [Item(1, Owner("owner5"))]
