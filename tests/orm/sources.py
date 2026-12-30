@@ -1,6 +1,13 @@
 """Sessions declaring sources over the repository."""
 
-from descanso.orm import AsyncSession, OffsetPagination, Session, field, source
+from descanso.orm import (
+    AsyncSession,
+    OffsetPagination,
+    Session,
+    batch,
+    field,
+    source,
+)
 from .models import Article, Comment, Tag, User
 from .repository import AsyncRepository, Repository
 
@@ -21,8 +28,7 @@ class RepositorySources:
     users = source(
         Repository.get_users,
         model=User,
-        by={"id": "ids"},
-        batch_size=100,
+        by={"id": batch("ids", size=100)},
     )
     users_by_email = source(
         Repository.get_users_by_email,
@@ -33,15 +39,13 @@ class RepositorySources:
         Repository.get_tags,
         model=Tag,
         path=field.data.tags,
-        by={"id": "ids"},
-        batch_size=500,
+        by={"id": batch("ids", size=500)},
     )
     comments = source(
         Repository.get_comments,
         model=Comment,
         path=field.data.comments,
-        by={"parent_id": "parent_ids"},
-        batch_size=20,
+        by={"parent_id": batch("parent_ids", size=20)},
         pagination=COMMENT_PAGES,
     )
 

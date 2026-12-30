@@ -1,6 +1,7 @@
 """Protocol of a loading plan and setting of relationships."""
 
 from dataclasses import dataclass
+from typing import TypeVar
 
 import pytest
 from adaptix import Omitted
@@ -16,7 +17,9 @@ from descanso.orm import (
 from descanso.orm.core.assemble._plan import LoadingPlan
 from ...mapping import retort
 from ...models import Article, Comment, Tag, User
-from ...rows import make_article, make_tag, make_user
+from ...rows import make_article, make_comment, make_tag, make_user
+
+_T = TypeVar("_T")
 
 
 def article(article_id: int, **row: object) -> Article:
@@ -37,10 +40,21 @@ def requests_of_level(plan: LoadingPlan[Article]) -> dict[str, list[object]]:
     return requests
 
 
+def make_plan(
+    mappers: Registry,
+    identity_map: IdentityMap,
+    model: type[_T],
+    roots: list[_T],
+) -> LoadingPlan[_T]:
+    plan = LoadingPlan(mappers, identity_map, model)
+    plan.add_roots(roots)
+    return plan
+
+
 @pytest.fixture
 def plan(mappers: Registry) -> LoadingPlan[Article]:
     roots = [article(1, author_id=1, tag_ids=[3]), article(2, author_id=1)]
-    return LoadingPlan(mappers, IdentityMap(), Article, roots)
+    return make_plan(mappers, IdentityMap(), Article, roots)
 
 
 def test_keys_of_level(plan: LoadingPlan[Article]):
@@ -70,10 +84,10 @@ def test_result_waits_for_loading(plan: LoadingPlan[Article]):
 def test_duplicate_accept_is_rejected(plan: LoadingPlan[Article]):
     request = plan.next_request()
     assert request is not None
-    plan.accept(request, [])
+    plan.accept(request, {})
 
     with pytest.raises(LoadingOrderError) as error:
-        plan.accept(request, [])
+        plan.accept(request, {})
 
     assert error.value.problem is LoadingOrderProblem.NOT_PENDING
 
@@ -83,7 +97,8 @@ def accept_level(
     models: dict[str, list[object]],
 ) -> None:
     while (request := plan.next_request()) is not None:
-        plan.accept(request, models.get(request.mapper.cls.__name__, []))
+        plan.take(request.mapper, models.get(request.mapper.cls.__name__, []))
+        plan.accept(request, {})
 
 
 def test_result_sets_relationships(plan: LoadingPlan[Article]):
@@ -99,7 +114,7 @@ def test_result_sets_relationships(plan: LoadingPlan[Article]):
 
 def test_missing_related_sets_nothing(mappers: Registry):
     roots = [article(1, author_id=1)]
-    plan = LoadingPlan(mappers, IdentityMap(), Article, roots)
+    plan = make_plan(mappers, IdentityMap(), Article, roots)
     accept_level(plan, {})
 
     with pytest.raises(MissingRelatedError) as error:
@@ -113,7 +128,7 @@ def test_known_model_is_returned(mappers: Registry):
     identity_map = IdentityMap()
     known = user(1)
     identity_map.add(User, 1, known)
-    plan = LoadingPlan(mappers, identity_map, User, [user(1)])
+    plan = make_plan(mappers, identity_map, User, [user(1)])
 
     assert plan.next_request() is None
     assert plan.result() == [known]
@@ -131,7 +146,7 @@ def test_model_without_primary_key():
     mappers.configure()
 
     with pytest.raises(MissingFieldError) as error:
-        LoadingPlan(mappers, IdentityMap(), Draft, [Draft(None)])
+        make_plan(mappers, IdentityMap(), Draft, [Draft(None)])
 
     assert (error.value.model, error.value.field) == (Draft, "id")
 
@@ -144,3 +159,24 @@ def test_unloaded_collection(plan: LoadingPlan[Article], mappers: Registry):
         plan.collection(comments, "parent_id", 1)
 
     assert error.value.problem is LoadingOrderProblem.COLLECTION_NOT_LOADED
+
+
+def test_collections_are_given(plan: LoadingPlan[Article]):
+    comment = retort.load(make_comment(5, 2, 1), Comment)
+    found: dict[str, list[object]] = {
+        "User": [user(1)],
+        "Tag": [retort.load(make_tag(3), Tag)],
+    }
+    while (request := plan.next_request()) is not None:
+        name = request.mapper.cls.__name__
+        if name == "Comment":
+            plan.take(request.mapper, [comment])
+            plan.accept(request, {2: [5]})
+        else:
+            plan.take(request.mapper, found[name])
+            plan.accept(request, {})
+
+    first, second = plan.result()
+
+    assert first.comments == []
+    assert second.comments == [comment]

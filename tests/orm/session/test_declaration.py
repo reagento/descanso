@@ -8,12 +8,17 @@ from descanso.orm import (
     AsyncMethodError,
     ClientNotFoundError,
     DuplicateSourceError,
+    EachInPathError,
     MissingSourceError,
+    MissingStepError,
     Registry,
     Session,
+    StepCycleError,
     UnknownArgumentError,
     UnmappedTypeError,
     field,
+    select,
+    single,
     source,
 )
 from ..database import Database
@@ -21,6 +26,7 @@ from ..mapping import retort
 from ..models import Article, Comment, Tag, User
 from ..repository import AsyncRepository, Repository
 from ..rows import make_user
+from ..search import CommentSearch, SearchSources
 from ..sources import (
     AsyncRepositorySession,
     RepositorySession,
@@ -166,3 +172,81 @@ def test_hidden_source(mappers: Registry, repository: Repository):
     session = WithoutAsyncArticles(mappers, {Repository: repository})
 
     assert session.async_articles is None
+
+
+class MissingStepSession(SearchSources, Session):
+    search = select(
+        CommentSearch.references,
+        model=Comment,
+        keys=field,
+        by={"parent_id": single("parent_id")},
+        resolve_by="external_id",
+    )
+
+
+def test_missing_step(mappers: Registry, db: Database):
+    clients = {Repository: Repository(db), CommentSearch: CommentSearch(db)}
+
+    with pytest.raises(MissingStepError) as error:
+        MissingStepSession(mappers, clients)
+
+    assert error.value.model is Comment
+    assert list(error.value.keys) == ["external_id"]
+
+
+class CycleSession(SearchSources, Session):
+    search = select(
+        CommentSearch.references,
+        model=Comment,
+        keys=field,
+        by={"parent_id": single("parent_id")},
+        resolve_by="external_id",
+    )
+    by_external = select(
+        CommentSearch.resolve,
+        model=Comment,
+        keys=field.each().id,
+        by={"external_id": "external_ids"},
+        resolve_by="uuid",
+    )
+    by_uuid = select(
+        CommentSearch.resolve,
+        model=Comment,
+        keys=field.each().id,
+        by={"uuid": "external_ids"},
+        resolve_by="external_id",
+    )
+
+
+def test_cycle_of_selects(mappers: Registry, db: Database):
+    clients = {Repository: Repository(db), CommentSearch: CommentSearch(db)}
+
+    with pytest.raises(StepCycleError) as error:
+        CycleSession(mappers, clients)
+
+    assert list(error.value.keys) == ["external_id", "uuid", "external_id"]
+
+
+class SharedEndSession(SearchSources, Session):
+    search = select(
+        CommentSearch.search_one,
+        model=Comment,
+        keys=field,
+        by={"parent_id": single("parent_id")},
+    )
+    other_search = select(CommentSearch.find, model=Comment, keys=field)
+
+
+def test_chains_with_shared_end(mappers: Registry, db: Database):
+    search = CommentSearch(db)
+    clients = {Repository: Repository(db), CommentSearch: search}
+    search.hits = [11]
+
+    session = SharedEndSession(mappers, clients)
+
+    assert session.other_search.one().id == 11
+
+
+def test_each_in_path():
+    with pytest.raises(EachInPathError):
+        source(Repository.get_tags, model=Tag, path=field.data.each().tags)

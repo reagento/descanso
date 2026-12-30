@@ -4,12 +4,18 @@
 models joined by a relationship.
 """
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from enum import Enum
 
 from descanso.orm.core._access import as_sequence, is_missing, read
-from descanso.orm.core.errors import MissingFieldError
+from descanso.orm.core.errors import (
+    EachInPathError,
+    MissingFieldError,
+    ResponsePathError,
+    UnexpectedDataError,
+    UnexpectedValueError,
+)
 
 
 class Side(Enum):
@@ -27,21 +33,90 @@ class Each(Enum):
 class FieldPath:
     """Path inside a response of a method, such as ``field.data.users``.
 
-    Names `_steps` and dunder names are reserved.
+    ``each()`` steps into every element of an array, it is allowed only in
+    paths to keys of `select()`. Names `each`, `_steps` and dunder names
+    are reserved.
     """
 
-    _steps: tuple[str, ...] = ()
+    _steps: tuple[str | Each, ...] = ()
 
     def __getattr__(self, name: str) -> "FieldPath":
         if name.startswith("__"):
             raise AttributeError(name)
         return FieldPath((*self._steps, name))
 
-    def __iter__(self) -> Iterator[str]:
+    def each(self) -> "FieldPath":
+        return FieldPath((*self._steps, Each.EACH))
+
+    def __iter__(self) -> Iterator[str | Each]:
         return iter(self._steps)
 
     def __repr__(self) -> str:
-        return ".".join(("field", *self._steps))
+        return ".".join(("field", *map(step_name, self._steps)))
+
+
+def step_name(step: str | Each) -> str:
+    return step.value if isinstance(step, Each) else step
+
+
+def plain_steps(path: FieldPath, owner: str) -> tuple[str, ...]:
+    """Return names of the path without ``each()``, `owner` is for errors."""
+    steps = tuple(step for step in path if isinstance(step, str))
+    if len(steps) != len(tuple(path)):
+        raise EachInPathError(owner, repr(path))
+    return steps
+
+
+def read_values(
+    data: object,
+    steps: tuple[str | Each, ...],
+    owner: str,
+) -> list[object]:
+    """Return values at the path, the last value must be an array.
+
+    `owner` is named in errors.
+    """
+    if Each.EACH not in steps:
+        steps = (*steps, Each.EACH)
+    current = [data]
+    for step in steps:
+        if step is Each.EACH:
+            current = [
+                item
+                for value in current
+                for item in each_item(value, steps, owner)
+            ]
+        else:
+            current = [
+                read_step(value, step, steps, owner) for value in current
+            ]
+    return current
+
+
+def each_item(
+    data: object,
+    steps: tuple[str | Each, ...],
+    owner: str,
+) -> Sequence[object]:
+    """Return elements of an array, `owner` is named in errors."""
+    try:
+        return as_sequence(data)
+    except UnexpectedDataError as error:
+        path = tuple(map(step_name, steps))
+        raise UnexpectedValueError(owner, path, list, data) from error
+
+
+def read_step(
+    data: object,
+    step: str,
+    steps: tuple[str | Each, ...],
+    owner: str,
+) -> object:
+    value = read(data, step)
+    if is_missing(value):
+        path = tuple(map(step_name, steps))
+        raise ResponsePathError(owner, path, step)
+    return value
 
 
 @dataclass(frozen=True)
@@ -70,10 +145,7 @@ class PathRef:
 
     def field_path(self) -> str:
         """Return the path without the side, such as ``author.id``."""
-        return ".".join(
-            step.value if isinstance(step, Each) else step
-            for step in self.steps
-        )
+        return ".".join(map(step_name, self.steps))
 
     def __str__(self) -> str:
         if not self.steps:

@@ -365,3 +365,12 @@ def test_replacement_keeps_type(mappers: Registry, db: Database):
         session.mixed()
 
     assert isinstance(repository.new.author, Omitted)
+
+
+def test_source_types(session: RepositorySession):
+    articles: list[Article] = session.articles(limit=1)
+    article: Article = session.articles.one(limit=1)
+    users: list[User] = session.users.all(ids=[1])
+    user: User | None = session.get(User, 1)
+
+    assert (articles[0], user) == (article, users[0])

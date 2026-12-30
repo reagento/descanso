@@ -1,6 +1,6 @@
 """Plan of loading related models for one operation."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Generic, TypeVar
 
 from descanso.orm.core._access import write_path
@@ -23,9 +23,10 @@ _T = TypeVar("_T")
 class LoadingPlan(RelatedModels, Generic[_T]):
     """Loading of relationships of root models for a single operation.
 
-    Related models are requested level by level for all models of the
-    level at once: execute requests returned by `next_request()` and pass
-    fetched models to `accept()` until there are no more requests, then
+    Add root models with `add_roots()`. Related models are requested level
+    by level for all models of the level at once: execute requests
+    returned by `next_request()`, pass fetched models to `take()` and
+    finish requests with `accept()` until there are no more requests, then
     get the root models with `result()` and store new models with
     `commit()`. A model stored in the identity map is used instead of a new
     one with the same primary key, among new ones the first is used. After
@@ -37,9 +38,8 @@ class LoadingPlan(RelatedModels, Generic[_T]):
         registry: Registry,
         identity_map: IdentityMap,
         model: type[_T],
-        roots: Sequence[object],
     ) -> None:
-        """`roots` are models of the mapped `model`."""
+        """Root models are models of the mapped `model`."""
         mapper = registry.mapper_for(model)
         if mapper is None:
             raise UnmappedTypeError(model)
@@ -48,9 +48,12 @@ class LoadingPlan(RelatedModels, Generic[_T]):
         self._model = model
         self._mapper = mapper
         self._queue = FetchQueue()
-        self._roots = roots
+        self._roots: list[object] = []
         self._new: list[tuple[Mapper, object]] = []
-        self._add_models(mapper, roots)
+
+    def add_roots(self, models: Sequence[object]) -> None:
+        self._add_models(self._mapper, models)
+        self._roots.extend(models)
 
     def next_request(self) -> FetchRequest | None:
         """Return the next request of unknown models or None if loaded.
@@ -60,20 +63,60 @@ class LoadingPlan(RelatedModels, Generic[_T]):
         """
         return self._queue.next_request(self._is_known)
 
-    def accept(self, request: FetchRequest, models: Sequence[object]) -> None:
-        """Take all models fetched for the request."""
+    def accept(
+        self,
+        request: FetchRequest,
+        collections: Mapping[object, Sequence[object]],
+        *,
+        shared: bool = True,
+    ) -> None:
+        """Finish the request, give fetched models to `take()` first.
+
+        `collections` are primary keys of models for values of the request,
+        they are complete collections unless the key is the primary key.
+        Only `shared` collections are committed.
+        """
         self._queue.check_pending(request)
         mapper = request.mapper
         if request.key != mapper.primary_key:
-            members = [
-                (mapper.value(model, request.key), mapper.identity(model))
-                for model in models
-            ]
             self._pending.add_collections(
-                mapper.cls, request.key, request.values, members,
+                mapper.cls,
+                request.key,
+                {
+                    value: collections.get(value, ())
+                    for value in request.values
+                },
+                shared=shared,
             )
-        self._add_models(mapper, models)
         self._queue.done(request)
+
+    def take(self, mapper: Mapper, models: Sequence[object]) -> None:
+        """Take models fetched while a request is resolved."""
+        self._add_models(mapper, models)
+
+    def transition(
+        self,
+        select: tuple[str, str],
+        value: object,
+    ) -> Sequence[object] | None:
+        """Return keys found by a select for a value of a key.
+
+        `select` is the name of the select and of the key.
+        """
+        return self._pending.transition(select, value)
+
+    def add_transitions(
+        self,
+        select: tuple[str, str],
+        transitions: Mapping[object, Sequence[object]],
+        *,
+        shared: bool,
+    ) -> None:
+        """Store complete transitions, `shared` ones are committed."""
+        self._pending.add_transitions(select, transitions, shared=shared)
+
+    def has_new_models(self) -> bool:
+        return bool(self._new)
 
     def result(self) -> list[_T]:
         """Set relationships of new models and return the root models.

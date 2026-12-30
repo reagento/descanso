@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from adaptix import Retort
 
 from descanso.orm import (
+    batch,
     AsyncSession,
     OffsetPagination,
     Registry,
@@ -151,22 +152,19 @@ class SourceSessionMixin:
     users = source(
         Source.get_users,
         model=User,
-        by={"id": "ids"},
-        batch_size=100,
+        by={"id": batch("ids", size=100)},
     )
     tags = source(
         Source.get_tags,
         model=Tag,
         path=field.data.tags,
-        by={"id": "ids"},
-        batch_size=500,
+        by={"id": batch("ids", size=500)},
     )
     comments = source(
         Source.get_comments,
         model=Comment,
         path=field.results,
-        by={"parent_id": "parent_ids"},
-        batch_size=20,
+        by={"parent_id": batch("parent_ids", size=20)},
         pagination=OffsetPagination(limit=50, total=field.count),
     )
 

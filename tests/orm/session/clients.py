@@ -2,7 +2,7 @@
 
 from descanso import JsonRPCBuilder, RestBuilder
 from descanso.http.httpx import AsyncHttpxClient, HttpxClient
-from descanso.orm import AsyncSession, Session, field, source
+from descanso.orm import AsyncSession, Session, batch, field, source
 from descanso.retry import RetryUnavailable
 from ..mapping import retort
 from ..models import (
@@ -83,15 +83,13 @@ class ArticleSources:
         Api.get_tags,
         model=Tag,
         path=field.data.tags,
-        by={"id": "ids"},
-        batch_size=500,
+        by={"id": batch("ids", size=500)},
     )
     comments = source(
         Api.get_comments,
         model=Comment,
         path=field.data.comments,
-        by={"parent_id": "parent_ids"},
-        batch_size=20,
+        by={"parent_id": batch("parent_ids", size=20)},
         pagination=COMMENT_PAGES,
     )
 
@@ -100,8 +98,7 @@ class ApiSources(ArticleSources):
     users = source(
         Api.get_users,
         model=User,
-        by={"id": "ids"},
-        batch_size=100,
+        by={"id": batch("ids", size=100)},
     )
 
 

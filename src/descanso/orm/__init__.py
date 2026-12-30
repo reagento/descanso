@@ -1,33 +1,41 @@
 """Loading of related models in the style of SQLAlchemy imperative mapping.
 
 `descanso.orm.core` contains relationship logic independent of Descanso:
-`declare` describes models and relationships, `fetch` reads models from
-responses and pages, `assemble` sets relationships and caches models,
-`resolver` runs it. `descanso.orm.session` declares sources of sessions.
+`declare` describes models and relationships, `fetch` describes calls of
+methods and reads models and keys from responses, `assemble` sets
+relationships and caches models, `resolver` runs it.
+`descanso.orm.session` declares sources and selects of sessions.
 """
 
 __all__ = [
     "AlreadyMappedError",
+    "AsyncBoundSelect",
     "AsyncBoundSource",
     "AsyncMethodError",
     "AsyncSession",
+    "BoundSelect",
     "BoundSource",
     "ClientNotFoundError",
     "ConditionError",
     "ConfigurationError",
     "CursorPagination",
     "DataError",
+    "DuplicateArgumentError",
     "DuplicateSourceError",
+    "EachInPathError",
     "EmptyPageError",
     "FieldPath",
+    "GroupingError",
     "IdentityMap",
     "IncompletePageError",
+    "KeyArgument",
     "LoadingOrderError",
     "LoadingOrderProblem",
     "Mapper",
     "MissingFieldError",
     "MissingRelatedError",
     "MissingSourceError",
+    "MissingStepError",
     "NestedTargetKeyError",
     "NonPositiveLimitError",
     "NotConfiguredError",
@@ -42,17 +50,22 @@ __all__ = [
     "RelationshipError",
     "RepeatedPageError",
     "ResponsePathError",
+    "Select",
     "Session",
     "Source",
+    "StepCycleError",
     "UnexpectedDataError",
     "UnexpectedValueError",
     "UnknownArgumentError",
     "UnmappedTargetError",
     "UnmappedTypeError",
     "VariadicArgumentsError",
+    "batch",
     "field",
     "local",
     "remote",
+    "select",
+    "single",
     "source",
 ]
 
@@ -67,14 +80,18 @@ from .core.errors import (
     ConditionError,
     ConfigurationError,
     DataError,
+    DuplicateArgumentError,
     DuplicateSourceError,
+    EachInPathError,
     EmptyPageError,
+    GroupingError,
     IncompletePageError,
     LoadingOrderError,
     LoadingOrderProblem,
     MissingFieldError,
     MissingRelatedError,
     MissingSourceError,
+    MissingStepError,
     NestedTargetKeyError,
     NonPositiveLimitError,
     NotConfiguredError,
@@ -85,6 +102,7 @@ from .core.errors import (
     RelationshipError,
     RepeatedPageError,
     ResponsePathError,
+    StepCycleError,
     UnexpectedDataError,
     UnexpectedValueError,
     UnknownArgumentError,
@@ -92,16 +110,21 @@ from .core.errors import (
     UnmappedTypeError,
     VariadicArgumentsError,
 )
+from .core.fetch.keys import KeyArgument, batch, single
 from .core.fetch.pagination import (
     CursorPagination,
     OffsetPagination,
     Pagination,
 )
 from .session import (
+    AsyncBoundSelect,
     AsyncBoundSource,
     AsyncSession,
+    BoundSelect,
     BoundSource,
+    Select,
     Session,
     Source,
+    select,
     source,
 )

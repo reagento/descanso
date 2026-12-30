@@ -1,6 +1,6 @@
 """Changes of an identity map made by one operation."""
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import TypeVar
 
 from descanso.orm.core.assemble.identity_map import IdentityMap
@@ -9,16 +9,25 @@ _T = TypeVar("_T")
 
 
 class PendingChanges:
-    """New models and collections found during a single operation.
+    """New models, collections and keys found during a single operation.
 
-    Reads see both stored and new data. `commit()` stores new models and
-    collections in the identity map after the operation succeeds.
+    Reads see both stored and new data. `commit()` stores them in the
+    identity map after the operation succeeds.
     """
 
     def __init__(self, identity_map: IdentityMap) -> None:
         self._identity_map = identity_map
         self._models: dict[tuple[type, object], object] = {}
-        self._collections: dict[tuple[type, str, object], list[object]] = {}
+        self._collections: dict[
+            tuple[type, str, object],
+            Sequence[object],
+        ] = {}
+        self._transitions: dict[
+            tuple[tuple[str, str], object],
+            Sequence[object],
+        ] = {}
+        self._local: set[tuple[tuple[str, str], object]] = set()
+        self._local_collections: set[tuple[type, str, object]] = set()
 
     def add(self, cls: type, primary_key: object, model: object) -> bool:
         """Store a new model, return False if a model with the key is known.
@@ -48,19 +57,45 @@ class PendingChanges:
         self,
         cls: type,
         key: str,
-        values: Sequence[object],
-        members: Sequence[tuple[object, object]],
+        collections: Mapping[object, Sequence[object]],
+        *,
+        shared: bool,
     ) -> None:
-        """Store complete collections of models by values of the key.
+        """Store primary keys of all models by values of the key.
 
-        `members` are pairs of a key value and a primary key of a model.
+        Only `shared` collections are committed.
         """
-        for value in values:
-            self._collections[cls, key, value] = []
-        for value, primary_key in members:
-            collection = self._collections.get((cls, key, value))
-            if collection is not None:
-                collection.append(primary_key)
+        for value, primary_keys in collections.items():
+            self._collections[cls, key, value] = primary_keys
+            if not shared:
+                self._local_collections.add((cls, key, value))
+
+    def transition(
+        self,
+        select: tuple[str, str],
+        value: object,
+    ) -> Sequence[object] | None:
+        """Return keys found by a select for a value of a key.
+
+        `select` is the name of the select and of the key.
+        """
+        keys = self._transitions.get((select, value))
+        if keys is not None:
+            return keys
+        return self._identity_map.find_transition(select, value)
+
+    def add_transitions(
+        self,
+        select: tuple[str, str],
+        transitions: Mapping[object, Sequence[object]],
+        *,
+        shared: bool,
+    ) -> None:
+        """Store transitions, only `shared` ones are committed."""
+        for value, keys in transitions.items():
+            self._transitions[select, value] = keys
+            if not shared:
+                self._local.add((select, value))
 
     def collection(
         self,
@@ -81,10 +116,15 @@ class PendingChanges:
         for (cls, primary_key), model in self._models.items():
             self._identity_map.add(cls, primary_key, model)
         for (cls, key, value), primary_keys in self._collections.items():
+            if (cls, key, value) in self._local_collections:
+                continue
             if self._can_commit_collection(cls, key, value, primary_keys):
                 self._identity_map.add_collection(
                     cls, key, value, primary_keys,
                 )
+        for (select, value), keys in self._transitions.items():
+            if (select, value) not in self._local:
+                self._identity_map.add_transition(select, value, keys)
 
     def _can_commit_collection(
         self,

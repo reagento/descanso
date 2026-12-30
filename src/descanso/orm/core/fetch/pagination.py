@@ -4,7 +4,7 @@ from collections.abc import Mapping, Sequence
 from typing import Protocol
 
 from descanso.orm.core._access import is_missing, read
-from descanso.orm.core.declare.paths import FieldPath
+from descanso.orm.core.declare.paths import FieldPath, plain_steps
 from descanso.orm.core.errors import (
     EmptyPageError,
     NonPositiveLimitError,
@@ -15,10 +15,12 @@ from descanso.orm.core.errors import (
 
 
 class Pagination(Protocol):
-    """Arguments of the first page and of every next one.
+    """Parameters of the first page and of every next one.
 
-    `next_params()` gets the response, arguments of its request and the
-    number of models received in it, it returns None after the last page.
+    `next_params()` gets the response, arguments of its request before
+    `build_kwargs` and the number of items in it: models of a source or
+    keys of a select. It returns parameters replacing the ones of the last
+    request or None after the last page.
     """
 
     def first_params(self) -> Mapping[str, object]:
@@ -37,7 +39,8 @@ class OffsetPagination(Pagination):
     """Pages addressed by the offset of the first model and their size.
 
     `total` is the path to the number of all models of the selection.
-    The offset grows by the number of received models.
+    The offset grows by the number of received models, the limit of the
+    first page is kept.
     """
 
     def __init__(
@@ -50,7 +53,7 @@ class OffsetPagination(Pagination):
         if limit <= 0:
             raise NonPositiveLimitError("limit", limit)
         self._limit = limit
-        self._total = tuple(total)
+        self._total = plain_steps(total, "OffsetPagination.total")
         self._offset_param = offset_param
         self._limit_param = limit_param
 
@@ -74,7 +77,7 @@ class OffsetPagination(Pagination):
             return None
         if not received:
             raise EmptyPageError(offset, total)
-        return self._params(offset)
+        return {self._offset_param: offset}
 
     def _params(self, offset: int) -> Mapping[str, object]:
         return {self._offset_param: offset, self._limit_param: self._limit}
@@ -91,7 +94,7 @@ class CursorPagination(Pagination):
     """
 
     def __init__(self, cursor: FieldPath, param: str = "cursor") -> None:
-        self._cursor = tuple(cursor)
+        self._cursor = plain_steps(cursor, "CursorPagination.cursor")
         self._param = param
 
     def first_params(self) -> Mapping[str, object]:

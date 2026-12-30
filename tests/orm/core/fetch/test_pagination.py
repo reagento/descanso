@@ -23,7 +23,7 @@ def test_offset_grows_by_received_models():
     # the server returned one model instead of two
     params = PAGES.next_params(PAGE, {"offset": 2, "limit": 2}, received=1)
 
-    assert params == {"offset": 3, "limit": 2}
+    assert params == {"offset": 3}
 
 
 def test_last_page():

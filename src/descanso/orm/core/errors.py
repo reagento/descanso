@@ -161,6 +161,58 @@ class DuplicateSourceError(ConfigurationError):
         )
 
 
+@dataclass(eq=False)
+class DuplicateArgumentError(ConfigurationError):
+    """`build_kwargs` returns an argument passed to the method directly."""
+
+    source: str
+    argument: str
+
+    def __str__(self) -> str:
+        return (
+            f"Source {self.source}: build_kwargs returns {self.argument!r} "
+            "passed directly"
+        )
+
+
+@dataclass(eq=False)
+class EachInPathError(ConfigurationError):
+    """`each()` is used in a path leading to a single place."""
+
+    owner: str
+    path: str
+
+    def __str__(self) -> str:
+        return f"{self.owner}: each() is not allowed in {self.path}"
+
+
+@dataclass(eq=False)
+class MissingStepError(ConfigurationError):
+    """No source or select loads the model by the last key of the chain."""
+
+    source: str
+    model: type
+    keys: Sequence[str]
+
+    def __str__(self) -> str:
+        name = self.model.__name__
+        chain = " → ".join(f"{name}.{key}" for key in self.keys)
+        return f"Select {self.source}: no source with `by` for {chain}"
+
+
+@dataclass(eq=False)
+class StepCycleError(ConfigurationError):
+    """Selects resolve keys of the model in a cycle."""
+
+    model: type
+    keys: Sequence[str]
+
+    def __str__(self) -> str:
+        name = self.model.__name__
+        cycle = " → ".join(f"{name}.{key}" for key in self.keys)
+        return f"Select cycle: {cycle}"
+
+
 class DataError(OrmError):
     """Data returned by a source do not match the mapping."""
 
@@ -233,6 +285,22 @@ class MissingRelatedError(DataError):
         return (
             f"{self.model.__name__} with {self.key}={self.value!r} "
             "is not found"
+        )
+
+
+@dataclass(eq=False)
+class GroupingError(DataError):
+    """Results of a source or select cannot be matched with keys.
+
+    Use `single()`, `group_by` or return models with the key field.
+    """
+
+    source: str
+    key: str
+
+    def __str__(self) -> str:
+        return (
+            f"Source {self.source}: results cannot be grouped by {self.key!r}"
         )
 
 
