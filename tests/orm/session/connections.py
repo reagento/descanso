@@ -1,44 +1,17 @@
-"""Sessions over Descanso clients of the fake server."""
-
-from collections.abc import Sequence
+"""Descanso clients connected to the fake server."""
 
 from httpx import AsyncClient, Client, MockTransport
 
-from descanso.orm import AsyncSession, Registry, Session
-from descanso.request import RequestTransformer
-from descanso.response import ResponseTransformer
 from ..database import Database
-from ..store import Store
 from .clients import AsyncApi, Directory, SyncApi
 from .server import FakeServer
 
 BASE_URL = "http://test/"
 
 
-def sync_api(
-    db: Database,
-    transformers: Sequence[RequestTransformer | ResponseTransformer] = (),
-) -> SyncApi:
+def sync_api(db: Database) -> SyncApi:
     http = Client(transport=MockTransport(FakeServer(db).handle))
-    return SyncApi(BASE_URL, http, transformers=transformers)
-
-
-def directory(db: Database) -> Directory:
-    http = Client(transport=MockTransport(FakeServer(db).handle))
-    return Directory(BASE_URL, http)
-
-
-def make_sync_session(
-    db: Database,
-    mappers: Registry,
-    transformers: Sequence[RequestTransformer | ResponseTransformer] = (),
-) -> Session:
-    clients = {
-        SyncApi: sync_api(db, transformers),
-        Directory: directory(db),
-        Store: Store(db),
-    }
-    return Session(mappers, clients)
+    return SyncApi(BASE_URL, http)
 
 
 def async_api(db: Database) -> AsyncApi:
@@ -46,5 +19,6 @@ def async_api(db: Database) -> AsyncApi:
     return AsyncApi(BASE_URL, http)
 
 
-def make_async_session(db: Database, mappers: Registry) -> AsyncSession:
-    return AsyncSession(mappers, {AsyncApi: async_api(db), Store: Store(db)})
+def directory(db: Database) -> Directory:
+    http = Client(transport=MockTransport(FakeServer(db).handle))
+    return Directory(BASE_URL, http)

@@ -1,119 +1,98 @@
-"""Models of the test domain and a compatible model loader."""
+"""Models of the test domain."""
 
-from dataclasses import dataclass
-from typing import Generic, TypeVar
-
-from adaptix import P, Retort, as_is_loader
-
-T = TypeVar("T")
+from dataclasses import dataclass, field
 
 
-@dataclass(frozen=True)
+@dataclass
 class User:
     id: int
     name: str
+    email: str = field(default="", compare=False)
 
 
-@dataclass(frozen=True)
+@dataclass
 class Tag:
     id: int
     name: str
 
 
-@dataclass(frozen=True)
+@dataclass
 class Comment:
     id: int
     parent_id: int
     text: str
+    author_id: int
     author: User
 
 
-@dataclass(frozen=True)
+@dataclass
 class Article:
     id: int
     title: str
+    author_id: int
+    tag_ids: list[int]
     author: User
     tags: list[Tag]
     comments: list[Comment]
 
 
-@dataclass(frozen=True)
-class Digest:
-    id: int
-    featured: list[Tag]
-
-
-@dataclass(frozen=True)
+@dataclass
 class PostMetadata:
     language: str
-    author: User
+    author_id: int
+    author: User | None = None
 
 
-@dataclass(frozen=True)
+@dataclass
 class Post:
     id: int
     metadata: PostMetadata
 
 
-@dataclass(frozen=True)
+@dataclass
 class Review:
     id: int
+    author_id: int
     author: User
     first_author: User
 
 
-@dataclass(frozen=True)
+@dataclass
 class Invite:
     id: int
+    inviter_id: int
+    email: str
     inviter: User
     invitees: list[User]
 
 
-@dataclass(frozen=True)
-class Page(Generic[T]):
+@dataclass
+class ArticlePage:
+    results: list[Article]
     count: int
-    results: list[T]
 
 
-@dataclass(frozen=True)
+@dataclass
 class TagList:
     tags: list[Tag]
 
 
-@dataclass(frozen=True)
+@dataclass
 class TagsResponse:
     data: TagList
 
 
-@dataclass(frozen=True)
+@dataclass
 class CommentList:
     comments: list[Comment]
 
 
-@dataclass(frozen=True)
+@dataclass
 class Meta:
     total: int
 
 
-@dataclass(frozen=True)
+@dataclass
 class CommentsPage:
     data: CommentList
     meta: Meta
-
-
-
-# compatible loader keeps prepared related models as is
-model_loader = Retort(
-    recipe=[
-        as_is_loader(P[Article].author),
-        as_is_loader(P[Article].tags),
-        as_is_loader(P[Article].comments),
-        as_is_loader(P[Comment].author),
-        as_is_loader(P[Digest].featured),
-        as_is_loader(P[PostMetadata].author),
-        as_is_loader(P[Review].author),
-        as_is_loader(P[Review].first_author),
-        as_is_loader(P[Invite].inviter),
-        as_is_loader(P[Invite].invitees),
-    ],
-)

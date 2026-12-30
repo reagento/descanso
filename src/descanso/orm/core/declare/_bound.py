@@ -8,14 +8,13 @@ from descanso.orm.core.declare.mapping import Mapper, Relationship
 from descanso.orm.core.declare.paths import Each, JoinCondition, PathRef, Side
 from descanso.orm.core.errors import (
     ConditionError,
-    MissingLoaderError,
     MissingRelatedError,
     NestedTargetKeyError,
 )
 
 
 class RelatedModels(Protocol):
-    """Related models already loaded by a resolver call."""
+    """Related models already loaded by a loading plan."""
 
     def model(self, mapper: Mapper, primary_key: object) -> object | None:
         raise NotImplementedError
@@ -26,21 +25,21 @@ class RelatedModels(Protocol):
         key: str,
         value: object,
     ) -> Sequence[object]:
-        """Return all models with the value of the loader key."""
+        """Return all models with the value of the key."""
         raise NotImplementedError
 
 
 @dataclass(frozen=True)
 class BoundRelationship:
-    """Relationship bound to mappers, writes its value at `path`."""
+    """Relationship bound to mappers, its value is set at `path`."""
 
     path: tuple[str, ...]
     local: PathRef
     target: Mapper
     target_key: str
 
-    def value(self, record: object, related: RelatedModels) -> object:
-        """Return the value of the relationship for a record of the owner."""
+    def value(self, model: object, related: RelatedModels) -> object:
+        """Return the value of the relationship for a model of the owner."""
         raise NotImplementedError
 
     def _model(self, related: RelatedModels, key: object) -> object:
@@ -53,27 +52,27 @@ class BoundRelationship:
 class ToOne(BoundRelationship):
     """``local.<field> == remote.<primary key>``: a model or None."""
 
-    def value(self, record: object, related: RelatedModels) -> object:
-        keys = self.local.values(record)
+    def value(self, model: object, related: RelatedModels) -> object:
+        keys = self.local.values(model)
         return self._model(related, keys[0]) if keys else None
 
 
 class ByKeys(BoundRelationship):
     """``remote.<primary key>.in_(local.<keys>)``: models in order of keys."""
 
-    def value(self, record: object, related: RelatedModels) -> object:
-        keys = self.local.values(record)
+    def value(self, model: object, related: RelatedModels) -> object:
+        keys = self.local.values(model)
         return [self._model(related, key) for key in keys]
 
 
 class ToMany(BoundRelationship):
     """Condition with another key of the target: all matching models."""
 
-    def value(self, record: object, related: RelatedModels) -> object:
+    def value(self, model: object, related: RelatedModels) -> object:
         return [
-            model
-            for key in self.local.values(record)
-            for model in related.collection(self.target, self.target_key, key)
+            item
+            for key in self.local.values(model)
+            for item in related.collection(self.target, self.target_key, key)
         ]
 
 
@@ -93,8 +92,6 @@ def bind_relationship(
         raise NestedTargetKeyError(
             owner.cls, field, target.cls, condition.remote.field_path(),
         )
-    if key not in target.loaders:
-        raise MissingLoaderError(owner.cls, field, target.cls, key)
     if key != target.primary_key:
         kind: type[BoundRelationship] = ToMany
     elif condition.many:

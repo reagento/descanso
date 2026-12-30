@@ -1,9 +1,9 @@
-"""Plan of loading related models for one call."""
+"""Plan of loading related models for one operation."""
 
 from collections.abc import Sequence
 from typing import Generic, TypeVar
 
-from descanso.orm.core._records import FetchedRecord, with_value
+from descanso.orm.core._access import write_path
 from descanso.orm.core.assemble._pending_changes import PendingChanges
 from descanso.orm.core.assemble._queue import FetchQueue, FetchRequest
 from descanso.orm.core.assemble.identity_map import IdentityMap
@@ -13,6 +13,7 @@ from descanso.orm.core.declare.registry import Registry
 from descanso.orm.core.errors import (
     LoadingOrderError,
     LoadingOrderProblem,
+    UnexpectedDataError,
     UnmappedTypeError,
 )
 
@@ -20,14 +21,15 @@ _T = TypeVar("_T")
 
 
 class LoadingPlan(RelatedModels, Generic[_T]):
-    """Loading of relationships of root models for a single call.
+    """Loading of relationships of root models for a single operation.
 
-    Related records are requested level by level for all models of the
+    Related models are requested level by level for all models of the
     level at once: execute requests returned by `next_request()` and pass
-    fetched records to `accept()` until there are no more requests, then
-    get models with `result()`. Every model is created by the response of
-    its first record. The identity map is updated only after success,
-    after any exception the plan must be discarded.
+    fetched models to `accept()` until there are no more requests, then
+    get the root models with `result()` and store new models with
+    `commit()`. A model stored in the identity map is used instead of a new
+    one with the same primary key, among new ones the first is used. After
+    any exception the plan must be discarded.
     """
 
     def __init__(
@@ -35,9 +37,9 @@ class LoadingPlan(RelatedModels, Generic[_T]):
         registry: Registry,
         identity_map: IdentityMap,
         model: type[_T],
-        records: Sequence[FetchedRecord],
+        roots: Sequence[object],
     ) -> None:
-        """`records` are root models of the mapped `model`."""
+        """`roots` are models of the mapped `model`."""
         mapper = registry.mapper_for(model)
         if mapper is None:
             raise UnmappedTypeError(model)
@@ -46,8 +48,9 @@ class LoadingPlan(RelatedModels, Generic[_T]):
         self._model = model
         self._mapper = mapper
         self._queue = FetchQueue()
-        self._roots = records
-        self._add_records(mapper, records)
+        self._roots = roots
+        self._new: list[tuple[Mapper, object]] = []
+        self._add_models(mapper, roots)
 
     def next_request(self) -> FetchRequest | None:
         """Return the next request of unknown models or None if loaded.
@@ -57,47 +60,46 @@ class LoadingPlan(RelatedModels, Generic[_T]):
         """
         return self._queue.next_request(self._is_known)
 
-    def accept(
-        self,
-        request: FetchRequest,
-        records: Sequence[FetchedRecord],
-    ) -> None:
-        """Take all records fetched for the request."""
+    def accept(self, request: FetchRequest, models: Sequence[object]) -> None:
+        """Take all models fetched for the request."""
         self._queue.check_pending(request)
         mapper = request.mapper
         if request.key != mapper.primary_key:
             members = [
-                (
-                    mapper.value(record.data, request.key),
-                    mapper.identity(record.data),
-                )
-                for record in records
+                (mapper.value(model, request.key), mapper.identity(model))
+                for model in models
             ]
             self._pending.add_collections(
                 mapper.cls, request.key, request.values, members,
             )
-        self._add_records(mapper, records)
+        self._add_models(mapper, models)
         self._queue.done(request)
 
     def result(self) -> list[_T]:
-        """Return root models and store new models in the identity map."""
+        """Set relationships of new models and return the root models.
+
+        Values of all relationships are found before any of them is set.
+        Root models are replaced with models of the identity map, which
+        must be instances of classes of the replaced ones.
+        """
         if not self._queue.is_empty():
             raise LoadingOrderError(LoadingOrderProblem.NOT_COMPLETE)
-        models = [
-            self._build(self._mapper, self._model, record)
-            for record in self._roots
+        values = [
+            (model, relationship, relationship.value(model, self))
+            for mapper, model in self._new
+            for relationship in self._registry.relationships(mapper)
         ]
+        roots = [self._canonical(model) for model in self._roots]
+        for model, relationship, value in values:
+            write_path(model, relationship.path, value)
+        return roots
+
+    def commit(self) -> None:
+        """Store new models and collections in the identity map."""
         self._pending.commit()
-        return models
 
     def model(self, mapper: Mapper, primary_key: object) -> object | None:
-        known = self._pending.find(mapper.cls, primary_key)
-        if known is not None:
-            return known
-        record = self._pending.record(mapper.cls, primary_key)
-        if record is None:
-            return None
-        return self._build(mapper, mapper.cls, record)
+        return self._pending.find(mapper.cls, primary_key)
 
     def collection(
         self,
@@ -117,43 +119,30 @@ class LoadingPlan(RelatedModels, Generic[_T]):
             if (model := self.model(mapper, primary_key)) is not None
         ]
 
-    def _add_records(
-        self,
-        mapper: Mapper,
-        records: Sequence[FetchedRecord],
-    ) -> None:
-        """Store records of new models and queue keys of their relations."""
-        for record in records:
-            primary_key = mapper.identity(record.data)
-            if self._pending.add_record(mapper.cls, primary_key, record):
-                for relationship in self._registry.relationships(mapper):
-                    self._queue.add(
-                        relationship.target,
-                        relationship.target_key,
-                        relationship.local.values(record.data),
-                    )
+    def _add_models(self, mapper: Mapper, models: Sequence[object]) -> None:
+        """Store new models and queue keys of their relationships."""
+        for model in models:
+            primary_key = mapper.identity(model)
+            if not self._pending.add(mapper.cls, primary_key, model):
+                continue
+            self._new.append((mapper, model))
+            for relationship in self._registry.relationships(mapper):
+                self._queue.add(
+                    relationship.target,
+                    relationship.target_key,
+                    relationship.local.values(model),
+                )
 
     def _is_known(self, mapper: Mapper, key: str, value: object) -> bool:
         if key == mapper.primary_key:
             return self._pending.has_model(mapper.cls, value)
         return self._pending.collection(mapper.cls, key, value) is not None
 
-    def _build(
-        self,
-        mapper: Mapper,
-        model: type[_T],
-        record: FetchedRecord,
-    ) -> _T:
-        primary_key = mapper.identity(record.data)
-        known = self._pending.find(model, primary_key)
-        if known is not None:
-            return known
-        prepared = record.data
-        for relationship in self._registry.relationships(mapper):
-            value = relationship.value(record.data, self)
-            prepared = with_value(prepared, relationship.path, value)
-        if prepared is record.data:  # the source gets a copy of its record
-            prepared = dict(prepared)
-        instance = record.finish(prepared, model)
-        self._pending.add(model, primary_key, instance)
-        return instance
+    def _canonical(self, model: object) -> _T:
+        """Return the model to use instead, it must keep the model type."""
+        found = self._pending.find(self._model, self._mapper.identity(model))
+        if found is None:
+            raise LoadingOrderError(LoadingOrderProblem.NOT_COMPLETE, model)
+        if not issubclass(type(found), type(model)):
+            raise UnexpectedDataError(type(model), found)
+        return found

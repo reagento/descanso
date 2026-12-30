@@ -9,14 +9,11 @@ from descanso.orm.core.declare.paths import JoinCondition, local, remote
 from descanso.orm.core.declare.registry import Registry
 from descanso.orm.core.errors import (
     ConditionError,
-    MissingLoaderError,
     NestedTargetKeyError,
     NotConfiguredError,
     RelationshipCycleError,
     UnmappedTargetError,
 )
-from descanso.orm.core.fetch.loader import loader
-from ...store import Store
 
 
 @dataclass
@@ -30,17 +27,15 @@ class Leaf:
     id: int
 
 
-def configure_parent(condition: JoinCondition, loader_key: str = "id") -> None:
+def configure_parent(condition: JoinCondition) -> Registry:
     mappers = Registry()
     mappers.map_imperatively(
         Node,
         properties={"parent": Relationship(Leaf, condition)},
     )
-    mappers.map_imperatively(
-        Leaf,
-        loaders={loader_key: loader(Store.get_users, "ids")},
-    )
+    mappers.map_imperatively(Leaf)
     mappers.configure()
+    return mappers
 
 
 def test_valid_condition():
@@ -68,10 +63,7 @@ def test_invalid_condition(condition: JoinCondition):
 
 def test_underscore_key():
     # document databases use fields like `_id`
-    configure_parent(
-        local.parent_id == remote._id,  # noqa: SLF001
-        loader_key="_id",
-    )
+    configure_parent(local.parent_id == remote._id)  # noqa: SLF001
 
 
 def test_nested_target_key():
@@ -81,18 +73,20 @@ def test_nested_target_key():
     assert (error.value.target, error.value.key) == (Leaf, "a.id")
 
 
-def test_target_without_loader():
-    with pytest.raises(MissingLoaderError) as error:
-        configure_parent(local.parent_uid == remote.uid)
+def test_reachable_relationships():
+    mappers = configure_parent(local.parent_id == remote.id)
+    node, leaf = mappers.mapper_for(Node), mappers.mapper_for(Leaf)
 
-    assert (error.value.target, error.value.key) == (Leaf, "uid")
+    [(owner, relationship)] = mappers.reachable([Node])
+
+    assert (owner, relationship.target) == (node, leaf)
+    assert mappers.reachable([Leaf]) == []
 
 
 def test_cycle():
     mappers = Registry()
     mappers.map_imperatively(
         Node,
-        loaders={"id": loader(Store.get_users, "ids")},
         properties={
             "parent": Relationship(Node, local.parent_id == remote.id),
         },

@@ -1,90 +1,101 @@
 """Related models loaded by a descanso.orm session from memory."""
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass
-from typing import TypeVar
 
-from adaptix import P, Retort, as_is_loader
+from adaptix import Retort
 
 from descanso.orm import (
     AsyncSession,
-    Batch,
-    Collection,
     OffsetPagination,
     Registry,
     Relationship,
     Session,
     field,
-    loader,
     local,
-    many,
     remote,
+    source,
 )
+from descanso.orm.adaptix import orm_recipe
 
-T = TypeVar("T")
 
-
-@dataclass(frozen=True)
+@dataclass
 class User:
     id: int
     name: str
 
 
-@dataclass(frozen=True)
+@dataclass
 class Tag:
     id: int
     name: str
 
 
-@dataclass(frozen=True)
+@dataclass
 class Comment:
     id: int
+    parent_id: int
     text: str
+    author_id: int
     author: User
 
 
-@dataclass(frozen=True)
+@dataclass
 class Article:
     id: int
     title: str
+    author_id: int
+    tag_ids: list[int]
     author: User
     tags: list[Tag]
     comments: list[Comment]
 
 
-# keeps prepared related models as is
-MODEL_LOADER = Retort(
-    recipe=[
-        as_is_loader(P[Article].author),
-        as_is_loader(P[Article].tags),
-        as_is_loader(P[Article].comments),
-        as_is_loader(P[Comment].author),
-    ],
-)
+@dataclass
+class TagList:
+    tags: list[Tag]
 
 
-@dataclass(frozen=True)
-class Decoded:
-    """Prepared response with records inside a container."""
-
-    data: object
-    result_type: object = object
-
-    def complete(self) -> object:
-        return MODEL_LOADER.load(self.data, self.result_type)
-
-    def complete_record(self, data: Mapping[str, object], model: type[T]) -> T:
-        record: T = MODEL_LOADER.load(data, model)
-        return record
+@dataclass
+class TagsResponse:
+    data: TagList
 
 
-def batch(model: type[T], rows: Sequence[Mapping[str, object]]) -> Batch[T]:
-    return Batch(model, rows, lambda row: MODEL_LOADER.load(row, model))
+@dataclass
+class CommentsPage:
+    results: list[Comment]
+    count: int
+
+
+def make_registry() -> Registry:
+    mappers = Registry()
+    mappers.map_imperatively(
+        Article,
+        properties={
+            "author": Relationship(User, local.author_id == remote.id),
+            "tags": Relationship(Tag, remote.id.in_(local.tag_ids)),
+            "comments": Relationship(Comment, local.id == remote.parent_id),
+        },
+    )
+    mappers.map_imperatively(
+        Comment,
+        properties={
+            "author": Relationship(User, local.author_id == remote.id),
+        },
+    )
+    mappers.map_imperatively(User)
+    mappers.map_imperatively(Tag)
+    mappers.configure()
+    return mappers
+
+
+REGISTRY = make_registry()
+RETORT = Retort(recipe=orm_recipe(REGISTRY))
 
 
 class Source:
-    """In-memory source of raw rows."""
+    """In-memory source of models."""
 
     def __init__(self, articles: int) -> None:
         self.articles = [
@@ -107,101 +118,84 @@ class Source:
                     "id": i,
                     "parent_id": i % articles,
                     "text": "text",
-                    "author": {"id": i % 150},
+                    "author_id": i % 150,
                 },
             )
 
-    @many
-    def get_articles(self) -> Batch[Article]:
-        return batch(Article, self.articles)
+    def get_articles(self) -> list[Article]:
+        return RETORT.load(self.articles, list[Article])
 
-    @many
-    async def get_articles_async(self) -> Batch[Article]:
-        return batch(Article, self.articles)
+    async def get_articles_async(self) -> list[Article]:
+        return self.get_articles()
 
-    @many
-    def get_users(self, ids: Sequence[int]) -> Batch[User]:
-        return batch(User, [self._users[i] for i in ids])
+    def get_users(self, ids: Sequence[int]) -> list[User]:
+        return RETORT.load([self._users[i] for i in ids], list[User])
 
-    @many
-    def get_tags(self, ids: Sequence[int]) -> Decoded:
-        return Decoded({"data": {"tags": [self._tags[i] for i in ids]}})
+    def get_tags(self, ids: Sequence[int]) -> TagsResponse:
+        tags = {"data": {"tags": [self._tags[i] for i in ids]}}
+        return RETORT.load(tags, TagsResponse)
 
-    @many
     def get_comments(
         self,
         parent_ids: Sequence[int],
         offset: int = 0,
         limit: int = 50,
-    ) -> Decoded:
+    ) -> CommentsPage:
         found = [c for i in parent_ids for c in self._comments.get(i, [])]
-        return Decoded({
-            "results": found[offset:offset + limit],
-            "count": len(found),
-        })
+        page = {"results": found[offset:offset + limit], "count": len(found)}
+        return RETORT.load(page, CommentsPage)
 
 
-def make_registry() -> Registry:
-    mappers = Registry()
-    mappers.map_imperatively(
-        Article,
-        properties={
-            "author": Relationship(User, local.author_id == remote.id),
-            "tags": Relationship(Tag, remote.id.in_(local.tag_ids)),
-            "comments": Relationship(Comment, local.id == remote.parent_id),
-        },
+class SourceSessionMixin:
+    articles = source(Source.get_articles, model=Article)
+    users = source(
+        Source.get_users,
+        model=User,
+        by={"id": "ids"},
+        batch_size=100,
     )
-    mappers.map_imperatively(
-        Comment,
-        loaders={
-            "parent_id": loader(
-                Source.get_comments,
-                "parent_ids",
-                batch_size=20,
-                result=OffsetPagination(
-                    limit=50,
-                    items=field.results,
-                    total=field.count,
-                ),
-            ),
-        },
-        properties={
-            "author": Relationship(User, local.author.id == remote.id),
-        },
+    tags = source(
+        Source.get_tags,
+        model=Tag,
+        path=field.data.tags,
+        by={"id": "ids"},
+        batch_size=500,
     )
-    mappers.map_imperatively(
-        User,
-        loaders={"id": loader(Source.get_users, "ids", batch_size=100)},
+    comments = source(
+        Source.get_comments,
+        model=Comment,
+        path=field.results,
+        by={"parent_id": "parent_ids"},
+        batch_size=20,
+        pagination=OffsetPagination(limit=50, total=field.count),
     )
-    mappers.map_imperatively(
-        Tag,
-        loaders={
-            "id": loader(
-                Source.get_tags,
-                "ids",
-                batch_size=500,
-                result=Collection(field.data.tags),
-            ),
-        },
-    )
-    mappers.configure()
-    return mappers
+
+
+class SourceSession(SourceSessionMixin, Session):
+    pass
+
+
+class AsyncSourceSession(SourceSessionMixin, AsyncSession):
+    async_articles = source(Source.get_articles_async, model=Article)
 
 
 class OrmBenchmark:
     """Loading relationships of all articles with a sync session."""
 
     def __init__(self, articles: int) -> None:
-        self._session = Session(make_registry(), {Source: Source(articles)})
+        self._session = SourceSession(REGISTRY, {Source: Source(articles)})
 
     def resolve_cold(self) -> list[Article]:
         """Load all related models, the identity map is cleared first."""
         self._session.identity_map.clear()
-        return self._session[Source].get_articles()
+        return self._session.articles()
 
     def resolve_warm(self) -> list[Article]:
-        """Find all models in the identity map filled by previous calls."""
-        return self._session[Source].get_articles()
+        """Find related models in the identity map filled by previous calls.
+
+        Articles themselves are read again.
+        """
+        return self._session.articles()
 
 
 class AsyncOrmBenchmark:
@@ -211,8 +205,8 @@ class AsyncOrmBenchmark:
     """
 
     def __init__(self, articles: int) -> None:
-        source = Source(articles)
-        self._session = AsyncSession(make_registry(), {Source: source})
+        clients = {Source: Source(articles)}
+        self._session = AsyncSourceSession(REGISTRY, clients)
         self._loop = asyncio.new_event_loop()
 
     def __del__(self) -> None:
@@ -222,5 +216,5 @@ class AsyncOrmBenchmark:
         """Load all related models, the identity map is cleared first."""
         self._session.identity_map.clear()
         return self._loop.run_until_complete(
-            self._session[Source].get_articles_async(),
+            self._session.async_articles(),
         )

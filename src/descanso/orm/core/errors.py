@@ -17,7 +17,7 @@ class OrmError(Exception):
 
 
 class ConfigurationError(OrmError):
-    """Mappers or loaders describe an impossible loading scheme."""
+    """Mappers or sources describe an impossible loading scheme."""
 
 
 @dataclass(eq=False)
@@ -60,21 +60,24 @@ class NestedTargetKeyError(RelationshipError):
         return f"{self._relationship()} must be a single field"
 
 
-class MissingLoaderError(RelationshipError):
+class MissingSourceError(RelationshipError):
+    """No source of the session loads the target by the key."""
+
     def __str__(self) -> str:
-        return f"{self._relationship()} has no loader"
+        return f"{self._relationship()} has no source with `by`"
 
 
 @dataclass(eq=False)
-class PrimaryKeyLoaderError(ConfigurationError):
-    """Model has no loader by primary key to get it by key."""
+class PrimaryKeySourceError(ConfigurationError):
+    """No source of the session loads the model by primary key."""
 
     model: type
     key: str
 
     def __str__(self) -> str:
         return (
-            f"{self.model.__name__} has no loader by primary key {self.key!r}"
+            f"{self.model.__name__} has no source with `by` "
+            f"for primary key {self.key!r}"
         )
 
 
@@ -117,66 +120,45 @@ class NonPositiveLimitError(ConfigurationError):
 
 
 @dataclass(eq=False)
-class KeyArgumentError(ConfigurationError):
-    """Loader without a key argument is used to fetch models by keys."""
-
-    method: object
-
-    def __str__(self) -> str:
-        return f"Loader of {self.method} has no argument receiving keys"
-
-
-@dataclass(eq=False)
 class ClientNotFoundError(ConfigurationError):
-    """No single registered client can call the method.
+    """No single registered client owns the method.
 
-    `candidates` are registered classes containing the method, empty if
-    `client` is set but not registered or has no such method. `method` is
-    None if a client is requested by class.
+    `candidates` are registered classes containing the method.
     """
 
     method: object
-    client: type | None
     candidates: Sequence[type]
 
     def __str__(self) -> str:
-        if self.client is not None:
-            name = self.client.__name__
-            if self.method is None:
-                return f"Client {name} is not registered"
-            return f"Client {name} is not registered or has no {self.method}"
         names = ", ".join(cls.__name__ for cls in self.candidates) or "none"
         return (
             f"Expected one registered client class with {self.method}, "
-            f"found: {names}. Pass `client=` to the loader"
+            f"found: {names}"
         )
 
 
 @dataclass(eq=False)
-class UnsupportedMethodError(ConfigurationError):
-    """Method does not return prepared responses.
+class UnknownArgumentError(ConfigurationError):
+    """`by` of a source names an argument the method does not have."""
 
-    Use methods created by Descanso builders or by `many`.
-    """
-
-    method: object
+    source: str
+    argument: str
 
     def __str__(self) -> str:
-        return f"{self.method} does not support prepared responses"
+        return f"Source {self.source} has no argument {self.argument!r}"
 
 
 @dataclass(eq=False)
-class UnsupportedModelError(ConfigurationError):
-    """Response of the method cannot create models of the class.
+class DuplicateSourceError(ConfigurationError):
+    """Several sources load the same model by the same field."""
 
-    For example, a Descanso method has no response body loader.
-    """
-
-    method: object
     model: type
+    field: str
 
     def __str__(self) -> str:
-        return f"{self.method} cannot create {self.model.__name__}"
+        return (
+            f"Several sources load {self.model.__name__} by {self.field!r}"
+        )
 
 
 class DataError(OrmError):
@@ -196,19 +178,52 @@ class UnexpectedDataError(DataError):
 
 
 @dataclass(eq=False)
+class ResponsePathError(DataError):
+    """`path` of a source does not lead to models in a response.
+
+    `step` is the first name which cannot be read.
+    """
+
+    source: str
+    path: Sequence[str]
+    step: str
+
+    def __str__(self) -> str:
+        path = ".".join(("field", *self.path))
+        return f"Source {self.source}: cannot read {self.step!r} of {path}"
+
+
+@dataclass(eq=False)
+class UnexpectedValueError(DataError):
+    """`path` in a response of a source leads to a value of another type."""
+
+    source: str
+    path: Sequence[str]
+    expected: type
+    value: object
+
+    def __str__(self) -> str:
+        path = ".".join(("field", *self.path))
+        return (
+            f"Source {self.source}: expected {self.expected.__name__} "
+            f"at {path}, got {type(self.value).__name__}"
+        )
+
+
+@dataclass(eq=False)
 class MissingFieldError(DataError):
-    """Record of the model has no value of the primary or loader key."""
+    """Model has no value of its primary key or of a key of a source."""
 
     model: type
     field: str
 
     def __str__(self) -> str:
-        return f"Record of {self.model.__name__} has no {self.field}"
+        return f"{self.model.__name__} has no value of {self.field!r}"
 
 
 @dataclass(eq=False)
 class MissingRelatedError(DataError):
-    """Source did not return a model referenced by a loaded record."""
+    """Related model with the key is not returned by its source."""
 
     model: type
     key: str
@@ -221,8 +236,19 @@ class MissingRelatedError(DataError):
         )
 
 
+@dataclass(eq=False)
+class OneResultError(DataError):
+    """`one()` got another number of models than one."""
+
+    source: str
+    count: int
+
+    def __str__(self) -> str:
+        return f"Source {self.source} returned {self.count} models, not one"
+
+
 class IncompletePageError(DataError):
-    """Pages of a selection cannot be read to the end."""
+    """Pages of a selection end before all its items are received."""
 
 
 @dataclass(eq=False)
@@ -243,20 +269,19 @@ class RepeatedPageError(IncompletePageError):
 
 
 class LoadingOrderProblem(Enum):
-    NOT_PENDING = "accept() got a request which is not pending"
-    LEVEL_NOT_ACCEPTED = (
-        "requests of the next level are asked before all requests "
-        "of the current level are accepted"
-    )
-    NOT_COMPLETE = "result() is called before all requests are accepted"
-    COLLECTION_NOT_LOADED = "a collection is used before it is loaded"
+    """Ways to violate the protocol of a loading plan."""
+
+    NOT_PENDING = "the request is not pending"
+    LEVEL_NOT_ACCEPTED = "requests of the current level are not accepted"
+    NOT_COMPLETE = "loading is not complete"
+    COLLECTION_NOT_LOADED = "the collection is not loaded"
 
 
 @dataclass(eq=False)
 class LoadingOrderError(OrmError, RuntimeError):
-    """Methods of a loading session are called out of order.
+    """Methods of a loading plan are called in a wrong order.
 
-    `subject` is the request or the collection key causing the problem.
+    `subject` is the request or collection the problem relates to.
     """
 
     problem: LoadingOrderProblem
@@ -264,8 +289,10 @@ class LoadingOrderError(OrmError, RuntimeError):
 
     def __str__(self) -> str:
         if self.subject is None:
-            return self.problem.value
-        return f"{self.problem.value}: {self.subject}"
+            return f"Loading order violated: {self.problem.value}"
+        return (
+            f"Loading order violated: {self.problem.value} ({self.subject})"
+        )
 
 
 @dataclass(eq=False)
@@ -273,7 +300,7 @@ class UnmappedTypeError(OrmError, TypeError):
     type_: object
 
     def __str__(self) -> str:
-        return f"{self.type_} is neither a mapped model nor a list of them"
+        return f"{self.type_} is not a mapped model"
 
 
 @dataclass(eq=False)
@@ -281,7 +308,7 @@ class VariadicArgumentsError(OrmError, TypeError):
     argument: str
 
     def __str__(self) -> str:
-        return f"*{self.argument} cannot be passed to a loader"
+        return f"*{self.argument} cannot be passed to a source"
 
 
 @dataclass(eq=False)
@@ -292,16 +319,3 @@ class AsyncMethodError(OrmError, TypeError):
 
     def __str__(self) -> str:
         return f"{self.method} is async, use AsyncSession"
-
-
-@dataclass(eq=False)
-class SyncMethodError(OrmError, TypeError):
-    """Sync client method is called by an async session.
-
-    Sync methods created by `many` can be used by async sessions.
-    """
-
-    method: object
-
-    def __str__(self) -> str:
-        return f"{self.method} is sync, use Session"

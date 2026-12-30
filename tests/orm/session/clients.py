@@ -1,44 +1,43 @@
-"""Descanso clients of the test API: REST and JSON-RPC."""
+"""Descanso clients of the test API and sessions over them."""
 
 from descanso import JsonRPCBuilder, RestBuilder
-from descanso.fields import EXTRA_RESPONSE_TYPE
 from descanso.http.httpx import AsyncHttpxClient, HttpxClient
-from descanso.transformers.request import Extra
+from descanso.orm import AsyncSession, Session, field, source
+from descanso.retry import RetryUnavailable
+from ..mapping import retort
 from ..models import (
     Article,
+    ArticlePage,
+    Comment,
     CommentsPage,
-    Digest,
-    Page,
+    Tag,
     TagsResponse,
     User,
-    model_loader,
 )
+from ..repository import Repository
+from ..sources import ARTICLE_PAGES, COMMENT_PAGES
 
-rest = RestBuilder(response_body_loader=model_loader)
-rpc = JsonRPCBuilder(url="rpc", response_body_loader=model_loader)
-PAGE_LIMIT = 50
+rest = RestBuilder(response_body_loader=retort)
+retrying = rest.with_params(middleware=[RetryUnavailable(2)])
+rpc = JsonRPCBuilder(url="rpc", response_body_loader=retort)
 
 
 class Api:
-    @rest.get("articles")
+    @retrying.get("articles")
     def get_articles(self, offset: int = 0, limit: int = 2) -> list[Article]:
-        """Return a single page of articles."""
+        """Return a page of articles, repeat if it is unavailable."""
 
     @rest.get("articles/page")
     def get_article_page(
         self,
         offset: int = 0,
         limit: int = 2,
-    ) -> Page[Article]:
-        """Return a single page of articles with their number."""
+    ) -> ArticlePage:
+        """Return a page of articles with their number."""
 
     @rest.get("users")
     def get_users(self, ids: list[int]) -> list[User]:
         """Return users by ids."""
-
-    @rest.get("users")
-    def get_users_positionally(self, ids: list[int], /) -> list[User]:
-        """Return users by ids passed as a positional-only argument."""
 
     @rest.get("tags")
     def get_tags(self, ids: list[int]) -> TagsResponse:
@@ -49,40 +48,9 @@ class Api:
         self,
         parent_ids: list[int],
         offset: int = 0,
-        limit: int = PAGE_LIMIT,
+        limit: int = 50,
     ) -> CommentsPage:
-        """Return a page of comments for articles."""
-
-    @rest.get("digest")
-    def get_digest(self) -> Digest:
-        """Return a single object with short representations of tags."""
-
-    @rest.get("articles")
-    def search_articles(
-        self,
-        method: str = "",
-        offset: int = 0,
-        limit: int = 2,
-    ) -> list[Article]:
-        """Method with a parameter named as the resolver parameter."""
-
-    @rest.get(
-        "digest",
-        Extra(EXTRA_RESPONSE_TYPE, lambda response_type: response_type),
-    )
-    def get_digest_as(self, response_type: type) -> Digest:
-        """Return a digest loaded as the requested type."""
-
-    @rest.get(
-        "digest",
-        Extra(EXTRA_RESPONSE_TYPE, lambda response_type: response_type),
-    )
-    def get_digest_like(self, response_type: type) -> object:
-        """Return a digest of any type, declared as unmapped."""
-
-    @rest.get("users/count")
-    def count_users(self) -> int:
-        """Method without mapped models."""
+        """Return a page of comments of articles."""
 
 
 class SyncApi(Api, HttpxClient):
@@ -99,3 +67,65 @@ class Directory(HttpxClient):
     @rpc("users.get")
     def get_users(self, body: list[int]) -> list[User]:
         """Return users by ids."""
+
+
+class ArticleSources:
+    """Sources of articles and their related models over the API."""
+
+    articles = source(Api.get_articles, model=Article)
+    article_pages = source(
+        Api.get_article_page,
+        model=Article,
+        path=field.results,
+        pagination=ARTICLE_PAGES,
+    )
+    tags = source(
+        Api.get_tags,
+        model=Tag,
+        path=field.data.tags,
+        by={"id": "ids"},
+        batch_size=500,
+    )
+    comments = source(
+        Api.get_comments,
+        model=Comment,
+        path=field.data.comments,
+        by={"parent_id": "parent_ids"},
+        batch_size=20,
+        pagination=COMMENT_PAGES,
+    )
+
+
+class ApiSources(ArticleSources):
+    users = source(
+        Api.get_users,
+        model=User,
+        by={"id": "ids"},
+        batch_size=100,
+    )
+
+
+class ApiSession(ApiSources, Session):
+    pass
+
+
+class AsyncApiSession(ApiSources, AsyncSession):
+    pass
+
+
+class DirectorySession(ArticleSources, Session):
+    """Users are loaded with JSON-RPC."""
+
+    users = source(Directory.get_users, model=User, by={"id": "body"})
+
+
+class MixedSession(ApiSources, Session):
+    """Comments are read by the repository."""
+
+    comments = source(
+        Repository.get_comments,
+        model=Comment,
+        path=field.data.comments,
+        by={"parent_id": "parent_ids"},
+        pagination=COMMENT_PAGES,
+    )

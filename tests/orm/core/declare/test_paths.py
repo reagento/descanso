@@ -1,69 +1,63 @@
-"""Paths to fields of raw data in relationship conditions."""
+"""Paths to values of models in relationship conditions."""
 
 from dataclasses import dataclass
 
-from adaptix import P, Retort, as_is_loader
+import pytest
 
-from descanso.orm import (
-    Batch,
-    IdentityMap,
-    Registry,
-    Relationship,
-    loader,
-    local,
-    many,
-    remote,
-)
-from descanso.orm.core.resolver import Resolver
-from ..roots import call
+from descanso.orm import MissingFieldError, local, remote
+from descanso.orm.core.declare.paths import JoinCondition
 
 
-@dataclass(frozen=True)
-class Owner:
-    name: str
+@dataclass
+class Short:
+    id: int | None
 
 
-@dataclass(frozen=True)
+@dataclass
 class Item:
-    id: int
-    owner: Owner
+    owner_id: int | None
+    owner: Short
+    tags: list[Short]
+    _extend: dict[str, object]
 
 
-retort = Retort(recipe=[as_is_loader(P[Item].owner)])
+ITEM = Item(
+    owner_id=1,
+    owner=Short(2),
+    tags=[Short(3), Short(None), Short(4)],
+    _extend={"id": 5},
+)
 
 
-class OwnersTable:
-    """Document database client with `_id` keys."""
+@pytest.mark.parametrize(
+    ("condition", "values"),
+    [
+        pytest.param(local.owner_id == remote.id, [1], id="attribute"),
+        pytest.param(local.owner.id == remote.id, [2], id="nested"),
+        pytest.param(
+            remote.id.in_(local.tags.each().id),
+            [3, 4],
+            id="each without nulls",
+        ),
+        pytest.param(
+            local._extend.id == remote._id,  # noqa: SLF001
+            [5],
+            id="underscored names and mapping",
+        ),
+    ],
+)
+def test_values(condition: JoinCondition, values: list[object]):
+    assert condition.local.values(ITEM) == values
 
-    @many
-    def items(self) -> Batch[Item]:
-        rows = [{"id": 1, "_extend": {"id": 5}}]
-        return Batch(Item, rows, lambda row: retort.load(row, Item))
 
-    @many
-    def by_ids(self, ids: list[int]) -> Batch[Owner]:
-        rows = [{"_id": key, "name": f"owner{key}"} for key in ids]
-        return Batch(Owner, rows, lambda row: retort.load(row, Owner))
+def test_null_value():
+    item = Item(None, Short(2), [], {})
+
+    assert (local.owner_id == remote.id).local.values(item) == []
 
 
-def test_underscored_field_names():
-    mappers = Registry()
-    mappers.map_imperatively(
-        Item,
-        properties={
-            "owner": Relationship(
-                Owner,
-                local._extend.id == remote._id,  # noqa: SLF001
-            ),
-        },
-    )
-    mappers.map_imperatively(
-        Owner,
-        primary_key="_id",
-        loaders={"_id": loader(OwnersTable.by_ids, "ids")},
-    )
-    mappers.configure()
-    table = OwnersTable()
-    resolver = Resolver(mappers, {OwnersTable: table}, IdentityMap())
+def test_missing_attribute():
+    with pytest.raises(MissingFieldError) as error:
+        (local.parent_id == remote.id).local.values(ITEM)
 
-    assert call(resolver, table.items) == [Item(1, Owner("owner5"))]
+    assert (error.value.model, error.value.field) == (Item, "parent_id")

@@ -1,4 +1,4 @@
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from descanso.orm.core.declare._bound import (
     BoundRelationship,
@@ -11,14 +11,13 @@ from descanso.orm.core.errors import (
     RelationshipCycleError,
     UnmappedTargetError,
 )
-from descanso.orm.core.fetch.loader import Loader
 
 
 class Registry:
-    """Collection of mappers shared by clients.
+    """Collection of mappers shared by sessions.
 
     Declare all mappers with `map_imperatively()` and call `configure()`
-    once before using clients.
+    once before creating sessions.
     """
 
     def __init__(self) -> None:
@@ -31,22 +30,19 @@ class Registry:
         self,
         cls: type,
         *,
-        loaders: Mapping[str, Loader] | None = None,
         properties: Mapping[str, Relationship] | None = None,
         primary_key: str = "id",
     ) -> Mapper:
-        """Map a model without changing it.
+        """Map a model without changing its class.
 
-        `loaders` are keyed by the response field used to request and match
-        models, `properties` are keyed by dot separated paths where related
-        models are written before passing data to the model loader.
+        `properties` are keyed by dot separated paths of attributes
+        receiving related models.
         """
         if cls in self._mappers:
             raise AlreadyMappedError(cls)
         mapper = Mapper(
             cls,
             primary_key=primary_key,
-            loaders=dict(loaders or {}),
             properties=dict(properties or {}),
         )
         self._mappers[cls] = mapper
@@ -62,6 +58,9 @@ class Registry:
         _check_cycles(relationships)
         self._relationships = relationships
 
+    def mappers(self) -> list[Mapper]:
+        return list(self._mappers.values())
+
     def mapper_for(self, tp: object) -> Mapper | None:
         self._configured()
         if not isinstance(tp, type):
@@ -70,6 +69,27 @@ class Registry:
 
     def relationships(self, mapper: Mapper) -> tuple[BoundRelationship, ...]:
         return self._configured()[mapper]
+
+    def reachable(
+        self,
+        models: Iterable[type],
+    ) -> list[tuple[Mapper, BoundRelationship]]:
+        """Return relationships of the models and of their related models.
+
+        Every relationship is paired with the mapper owning it.
+        """
+        configured = self._configured()
+        pending = [self._mappers[model] for model in models]
+        seen: set[Mapper] = set()
+        found: list[tuple[Mapper, BoundRelationship]] = []
+        while pending:
+            mapper = pending.pop()
+            if mapper in seen:
+                continue
+            seen.add(mapper)
+            found.extend((mapper, item) for item in configured[mapper])
+            pending.extend(item.target for item in configured[mapper])
+        return found
 
     def _configured(self) -> dict[Mapper, tuple[BoundRelationship, ...]]:
         if self._relationships is None:

@@ -37,5 +37,5 @@ def make_comment(
         "id": comment_id,
         "parent_id": parent_id,
         "text": f"comment{comment_id}",
-        "author": {"id": author_id},
+        "author_id": author_id,
     }

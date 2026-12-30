@@ -1,14 +1,15 @@
-"""Paths inside records built by attribute access.
+"""Paths built by attribute access.
 
-`field` starts at the body of a response, `local` and `remote` start at
-records of models joined by a relationship.
+`field` starts at a response of a method, `local` and `remote` start at
+models joined by a relationship.
 """
 
 from collections.abc import Iterator
 from dataclasses import dataclass
 from enum import Enum
 
-from descanso.orm.core._records import as_list, as_record
+from descanso.orm.core._access import as_sequence, is_missing, read
+from descanso.orm.core.errors import MissingFieldError
 
 
 class Side(Enum):
@@ -24,7 +25,7 @@ class Each(Enum):
 
 @dataclass(frozen=True, slots=True)
 class FieldPath:
-    """Path inside a decoded response body, such as ``field.data.users``.
+    """Path inside a response of a method, such as ``field.data.users``.
 
     Names `_steps` and dunder names are reserved.
     """
@@ -48,18 +49,24 @@ class PathRef:
     side: Side
     steps: tuple[str | Each, ...]
 
-    def values(self, record: object) -> list[object]:
-        """Collect non-null values located at the path inside the record."""
-        current = [record]
+    def values(self, model: object) -> list[object]:
+        """Collect non-null values located at the path inside the model."""
+        current = [model]
         for step in self.steps:
             if step is Each.EACH:
                 current = [
-                    item for value in current for item in as_list(value)
+                    item for value in current for item in as_sequence(value)
                 ]
             else:
-                current = [as_record(value)[step] for value in current]
+                current = [self._read(model, value, step) for value in current]
             current = [value for value in current if value is not None]
         return current
+
+    def _read(self, model: object, data: object, step: str) -> object:
+        value = read(data, step)
+        if is_missing(value):
+            raise MissingFieldError(type(model), self.field_path())
+        return value
 
     def field_path(self) -> str:
         """Return the path without the side, such as ``author.id``."""
@@ -93,7 +100,7 @@ class JoinCondition:
 
 @dataclass(frozen=True, eq=False, slots=True)
 class RelationPath:
-    """Path inside a record of a model joined by a relationship.
+    """Path inside a model joined by a relationship.
 
     Attribute access extends the path, ``each()`` steps into every element
     of an array. Names `each`, `in_`, `_ref` and dunder names are reserved.
