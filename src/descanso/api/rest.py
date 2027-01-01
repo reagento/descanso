@@ -1,4 +1,4 @@
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Sequence
 from typing import (
     Any,
     Concatenate,
@@ -10,7 +10,7 @@ from typing import (
 
 from descanso.client import Dumper, Loader
 from descanso.fields import FieldDestination, FieldOut
-from descanso.method_pipeline import MethodPipeline
+from descanso.method_pipeline import MethodPipeline, RequestMiddleware
 from descanso.request import RequestTransformer
 from descanso.response import ResponseTransformer
 from descanso.signature import make_method_pipeline
@@ -49,6 +49,7 @@ class BuilderParams(TypedDict, total=False):
     response_body_loader: Loader | None
     response_body_pre_load: ResponseTransformer | None
     error_raiser: ResponseTransformer | None
+    middleware: Sequence[RequestMiddleware]
 
 
 class RestBuilder(Decorator):
@@ -204,7 +205,7 @@ class RestBuilder(Decorator):
             pipeline.response_transformers.append(pre_loader)
 
         loader = self.params.get("response_body_loader") or None
-        pipeline.response_transformers.append(BodyModelLoad(loader=loader))
+        pipeline.result_loader = BodyModelLoad(loader=loader)
 
     @overload
     def __call__(
@@ -233,4 +234,7 @@ class RestBuilder(Decorator):
         self._add_default_request_body_transformers(pipeline)
         self._add_default_query_transformers(pipeline)
         self._add_default_response_transformers(pipeline)
+        pipeline.middleware = tuple(
+            self.params.get("middleware", ()),
+        )
         return MethodBinder(pipeline)
