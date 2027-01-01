@@ -13,6 +13,7 @@ class FakeServer:
 
     def __init__(self, db: Database) -> None:
         self._db = db
+        self.rpc_params: list[object] = []
         self._routes: dict[str, Callable[[QueryParams], object]] = {
             "articles": self._articles,
             "articles/page": self._article_page,
@@ -40,13 +41,18 @@ class FakeServer:
         return Response(200, content=json.dumps(body))
 
     def _rpc(self, call: dict[str, object]) -> object:
-        ids = call["params"]
-        assert isinstance(ids, list)
-        return {
-            "jsonrpc": "2.0",
-            "id": call["id"],
-            "result": self._db.get_users(ids),
-        }
+        params = call["params"]
+        self.rpc_params.append(params)
+        if isinstance(params, dict):
+            result = self._search(**params)
+        else:
+            assert isinstance(params, list)
+            result = self._db.get_users(params)
+        return {"jsonrpc": "2.0", "id": call["id"], "result": result}
+
+    def _search(self, ids: list[int], offset: int, limit: int) -> object:
+        users = self._db.get_users(ids)
+        return {"results": users[offset:offset + limit], "count": len(users)}
 
     def _articles(self, params: QueryParams) -> object:
         return self._db.get_articles(*_page(params))

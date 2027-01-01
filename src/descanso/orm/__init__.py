@@ -3,7 +3,8 @@
 `descanso.orm.core` contains relationship logic independent of Descanso:
 `declare` describes models and relationships, `fetch` describes calls of
 methods and reads models and keys from responses, `assemble` sets
-relationships and caches models, `resolver` runs it.
+relationships and caches models, `resolver` loads them and `execution`
+calls methods one by one or concurrently.
 `descanso.orm.session` declares sources and selects of sessions.
 """
 
@@ -11,24 +12,31 @@ __all__ = [
     "AlreadyMappedError",
     "AsyncBoundSelect",
     "AsyncBoundSource",
+    "AsyncExecutor",
     "AsyncMethodError",
     "AsyncSession",
+    "AsyncioExecutor",
     "BoundSelect",
     "BoundSource",
     "ClientNotFoundError",
+    "CompositePathError",
     "ConditionError",
     "ConfigurationError",
     "CursorPagination",
     "DataError",
-    "DuplicateArgumentError",
     "DuplicateSourceError",
     "EachInPathError",
     "EmptyPageError",
+    "Executor",
     "FieldPath",
     "GroupingError",
     "IdentityMap",
     "IncompletePageError",
+    "Key",
     "KeyArgument",
+    "KeyDeclarationError",
+    "KeySourceError",
+    "KeyValueError",
     "LoadingOrderError",
     "LoadingOrderProblem",
     "Mapper",
@@ -39,11 +47,11 @@ __all__ = [
     "NestedTargetKeyError",
     "NonPositiveLimitError",
     "NotConfiguredError",
+    "NotUniqueKeyError",
     "OffsetPagination",
     "OneResultError",
     "OrmError",
     "Pagination",
-    "PrimaryKeySourceError",
     "Registry",
     "Relationship",
     "RelationshipCycleError",
@@ -56,6 +64,7 @@ __all__ = [
     "StepCycleError",
     "UnexpectedDataError",
     "UnexpectedValueError",
+    "UniqueKeyConflictError",
     "UnknownArgumentError",
     "UnmappedTargetError",
     "UnmappedTypeError",
@@ -69,6 +78,7 @@ __all__ = [
     "source",
 ]
 
+from .core._key import Key
 from .core.assemble.identity_map import IdentityMap
 from .core.declare.mapping import Mapper, Relationship
 from .core.declare.paths import FieldPath, field, local, remote
@@ -77,15 +87,18 @@ from .core.errors import (
     AlreadyMappedError,
     AsyncMethodError,
     ClientNotFoundError,
+    CompositePathError,
     ConditionError,
     ConfigurationError,
     DataError,
-    DuplicateArgumentError,
     DuplicateSourceError,
     EachInPathError,
     EmptyPageError,
     GroupingError,
     IncompletePageError,
+    KeyDeclarationError,
+    KeySourceError,
+    KeyValueError,
     LoadingOrderError,
     LoadingOrderProblem,
     MissingFieldError,
@@ -95,9 +108,9 @@ from .core.errors import (
     NestedTargetKeyError,
     NonPositiveLimitError,
     NotConfiguredError,
+    NotUniqueKeyError,
     OneResultError,
     OrmError,
-    PrimaryKeySourceError,
     RelationshipCycleError,
     RelationshipError,
     RepeatedPageError,
@@ -105,11 +118,13 @@ from .core.errors import (
     StepCycleError,
     UnexpectedDataError,
     UnexpectedValueError,
+    UniqueKeyConflictError,
     UnknownArgumentError,
     UnmappedTargetError,
     UnmappedTypeError,
     VariadicArgumentsError,
 )
+from .core.execution import AsyncExecutor, AsyncioExecutor, Executor
 from .core.fetch.keys import KeyArgument, batch, single
 from .core.fetch.pagination import (
     CursorPagination,

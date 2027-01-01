@@ -8,7 +8,6 @@ from descanso.orm import (
     OffsetPagination,
     Registry,
     Session,
-    UnknownArgumentError,
     batch,
     field,
     single,
@@ -46,11 +45,12 @@ class KeyedRepository(Repository):
         page = self.db.get_comments([parent_id], offset, limit)
         return retort.load(page, CommentsPage)
 
-    def search_users(self, body: dict[str, object]) -> dict[str, object]:
-        self.calls.append(("search", body))
-        ids = body["ids"]
-        offset = body["offset"]
-        limit = body["limit"]
+    def search_users(self, **params: object) -> dict[str, object]:
+        """Method taking filters as one object, like params of JSON-RPC."""
+        self.calls.append(("search", params))
+        ids = params["ids"]
+        offset = params["offset"]
+        limit = params["limit"]
         assert isinstance(ids, list)
         assert isinstance(offset, int)
         assert isinstance(limit, int)
@@ -99,14 +99,13 @@ class SmallBatchSession(RelatedSources, Session):
     )
 
 
-class DirectorySession(RelatedSources, Session):
+class KeywordSession(RelatedSources, Session):
     users = source(
         KeyedRepository.search_users,
         model=User,
         path=field.results,
         by={"id": "ids"},
         pagination=OffsetPagination(limit=1, total=field.count),
-        build_kwargs=lambda ids, **page: {"body": {"ids": ids, **page}},
     )
     comments = source(
         KeyedRepository.get_article_comments,
@@ -173,12 +172,12 @@ def test_batches_of_one_key(mappers: Registry, repository: KeyedRepository):
 def directory(
     mappers: Registry,
     repository: KeyedRepository,
-) -> DirectorySession:
-    return DirectorySession(mappers, {KeyedRepository: repository})
+) -> KeywordSession:
+    return KeywordSession(mappers, {KeyedRepository: repository})
 
 
-def test_build_kwargs(
-    directory: DirectorySession,
+def test_keyword_arguments(
+    directory: KeywordSession,
     repository: KeyedRepository,
 ):
     page = directory.users(ids=[1, 2])
@@ -189,8 +188,8 @@ def test_build_kwargs(
     ]
 
 
-def test_build_kwargs_with_passed_page(
-    directory: DirectorySession,
+def test_keyword_arguments_with_passed_page(
+    directory: KeywordSession,
     repository: KeyedRepository,
 ):
     directory.users(ids=[1, 2], offset=1)
@@ -200,8 +199,8 @@ def test_build_kwargs_with_passed_page(
     ]
 
 
-def test_build_kwargs_of_all_pages(
-    directory: DirectorySession,
+def test_keyword_arguments_of_all_pages(
+    directory: KeywordSession,
     repository: KeyedRepository,
 ):
     users = directory.users.all(ids=[1, 2])
@@ -213,8 +212,8 @@ def test_build_kwargs_of_all_pages(
     ]
 
 
-def test_build_kwargs_of_relationships(
-    directory: DirectorySession,
+def test_keyword_arguments_of_relationships(
+    directory: KeywordSession,
     repository: KeyedRepository,
     db: Database,
 ):
@@ -226,19 +225,7 @@ def test_build_kwargs_of_relationships(
     assert len(calls_of(repository, "search")) == 3
 
 
-def test_keys_are_checked_by_build_kwargs():
-    with pytest.raises(UnknownArgumentError) as error:
-        source(
-            KeyedRepository.search_users,
-            model=User,
-            by={"id": "body"},
-            build_kwargs=lambda ids: {"body": ids},
-        )
-
-    assert error.value.argument == "body"
-
-
-def test_build_kwargs_types(directory: DirectorySession):
+def test_keyword_arguments_types(directory: KeywordSession):
     page: dict[str, object] = directory.users(ids=[1], offset=0)
     users: list[User] = directory.users.all(ids=[1])
 

@@ -22,10 +22,8 @@ from descanso.orm import (
     source,
 )
 from ..database import Database
-from ..mapping import retort
 from ..models import Article, Comment, Tag, User
 from ..repository import AsyncRepository, Repository
-from ..rows import make_user
 from ..search import CommentSearch, SearchSources
 from ..sources import (
     AsyncRepositorySession,
@@ -94,7 +92,7 @@ def test_duplicate_source(mappers: Registry, repository: Repository):
     with pytest.raises(DuplicateSourceError) as error:
         TwoUserSources(mappers, {Repository: repository})
 
-    assert (error.value.model, error.value.field) == (User, "id")
+    assert (error.value.model, error.value.key) == (User, "id")
 
 
 def test_missing_source(mappers: Registry, repository: Repository):
@@ -158,10 +156,6 @@ def test_async_method_of_sync_session(mappers: Registry, db: Database):
         session.async_articles()
 
     assert db.calls == {}
-
-
-def test_direct_call_does_not_need_session(db: Database):
-    assert Repository(db).get_users([1]) == [retort.load(make_user(1), User)]
 
 
 class WithoutAsyncArticles(AsyncRepositorySession):

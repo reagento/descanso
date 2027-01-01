@@ -1,6 +1,5 @@
 """Models and keys in responses of methods and pages of selections."""
 
-from collections.abc import Callable
 from inspect import signature
 
 import pytest
@@ -14,11 +13,7 @@ from descanso.orm import (
     field,
 )
 from descanso.orm.core.declare.paths import FieldPath
-from descanso.orm.core.fetch.arguments import (
-    BuildKwargs,
-    CallBuilder,
-    CallSignature,
-)
+from descanso.orm.core.fetch.arguments import CallSignature
 from descanso.orm.core.fetch.pagination import Pagination
 from descanso.orm.core.fetch.steps import PageReader, SelectSpec, SourceSpec
 from ...models import Tag, TagList, TagsResponse
@@ -35,7 +30,7 @@ def spec(
     return SourceSpec(
         name="tags",
         model=Tag,
-        call=CallBuilder("tags", CallSignature(signature(get_tags))),
+        signature=CallSignature(signature(get_tags)),
         by={},
         pagination=pagination,
         path=path,
@@ -49,7 +44,7 @@ def select_spec(
     return SelectSpec(
         name="search",
         model=Tag,
-        call=CallBuilder("search", CallSignature(signature(get_tags))),
+        signature=CallSignature(signature(get_tags)),
         by={},
         pagination=None,
         keys=tuple(keys),
@@ -193,7 +188,7 @@ def test_pagination_counts_models():
     reader.next_call()
     page = {"data": {"tags": [Tag(1, "a")]}, "meta": {"total": 3}}
 
-    reader.accept(page)
+    reader.accept(page, 1)
 
     assert reader.next_call() == ([], {"ids": [1], "offset": 1, "limit": 2})
 
@@ -204,7 +199,7 @@ def test_pagination_error_names_source():
     reader.next_call()
 
     with pytest.raises(ResponsePathError) as error:
-        reader.accept([Tag(1, "a")])
+        reader.accept([Tag(1, "a")], 1)
 
     assert (error.value.source, error.value.step) == ("tags", "total")
 
@@ -219,127 +214,16 @@ def test_pagination_type_error_names_source():
     reader.next_call()
 
     with pytest.raises(UnexpectedValueError) as error:
-        reader.accept({"items": [Tag(1, "a")], "meta": {"total": "3"}})
+        reader.accept({"items": [Tag(1, "a")], "meta": {"total": "3"}}, 1)
 
     assert (error.value.source, error.value.path) == ("tags", tuple(total))
-
-
-class SharedBody:
-    """Builder changing one body for every call."""
-
-    def __init__(self) -> None:
-        self.body: dict[str, object] = {}
-
-    def __call__(self, ids: list[int], **page: object) -> dict[str, object]:
-        self.body.update(ids=ids, **page)
-        return {"body": self.body}
-
-
-def search_body(body: object) -> object:
-    """Method receiving filters and page parameters in one argument."""
-
-
-def test_changed_body_is_not_repeated():
-    call = CallBuilder(
-        "tags", CallSignature(signature(search_body)), SharedBody(),
-    )
-    pages = SourceSpec(
-        name="tags",
-        model=Tag,
-        call=call,
-        by={},
-        pagination=OffsetPagination(limit=1, total=field.total),
-        path=("items",),
-    )
-    reader = PageReader(pages, {"ids": [1]})
-    reader.next_call()
-    reader.accept({"items": [Tag(1, "a")], "total": 2})
-
-    body = {"ids": [1], "offset": 1, "limit": 1}
-    assert reader.next_call() == ([], {"body": body})
-
-
-def find_tags(ids: list[int]) -> object:
-    """Method without page parameters."""
-
-
-def drop_page(ids: list[int], **page: object) -> dict[str, object]:
-    return {}
-
-
-def body_kind(ids: list[int], **page: object) -> dict[str, object]:
-    """Return different bodies of the same structure for two pages."""
-    return {"body": [] if page["offset"] == 0 else {}}
-
-
-def cyclic_body(ids: list[int], **page: object) -> dict[str, object]:
-    body: list[object] = [page["offset"]]
-    body.append(body)
-    return {"body": body}
-
-
-def paged_spec(
-    method: Callable[..., object],
-    build: BuildKwargs,
-) -> SourceSpec[Tag]:
-    return SourceSpec(
-        name="tags",
-        model=Tag,
-        call=CallBuilder("tags", CallSignature(signature(method)), build),
-        by={},
-        pagination=OffsetPagination(limit=1, total=field.total),
-        path=("items",),
-    )
-
-
-def read_two_pages(spec: SourceSpec[Tag]) -> object:
-    reader = PageReader(spec, {"ids": [1]})
-    reader.next_call()
-    reader.accept({"items": [Tag(1, "a")], "total": 2})
-    return reader.next_call()
-
-
-def test_repeated_call():
-    with pytest.raises(RepeatedPageError):
-        read_two_pages(paged_spec(find_tags, drop_page))
-
-
-def test_calls_of_other_types_differ():
-    assert read_two_pages(paged_spec(search_body, body_kind)) == (
-        [], {"body": {}},
-    )
-
-
-def shared_body(ids: list[int], **page: object) -> dict[str, object]:
-    """Return equal bodies with a shared list, the client reads `page`."""
-    shared: list[object] = []
-    return {"body": [shared, shared]}
-
-
-def test_shared_arguments_are_not_compared():
-    assert read_two_pages(paged_spec(search_body, shared_body)) is not None
-
-
-def deep_body(ids: list[int], **page: object) -> dict[str, object]:
-    nested: list[object] = [page["offset"]]
-    for _ in range(2000):
-        nested = [nested]
-    return {"body": nested}
-
-
-def test_deep_arguments_are_not_compared():
-    assert read_two_pages(paged_spec(search_body, deep_body)) is not None
-
-
-def test_cyclic_arguments_are_not_compared():
-    assert read_two_pages(paged_spec(search_body, cyclic_body)) is not None
 
 
 def test_repeated_page():
     endless = spec(pagination=Endless())
     reader = PageReader(endless, {"ids": [1]})
     reader.next_call()
-    reader.accept([])
+    reader.accept([], 0)
 
     with pytest.raises(RepeatedPageError):
         reader.next_call()
@@ -349,5 +233,5 @@ def test_single_page_without_pagination():
     reader = PageReader(spec(), {"ids": [1]})
 
     assert reader.next_call() == ([], {"ids": [1], "offset": 0, "limit": 10})
-    reader.accept([])
+    reader.accept([], 0)
     assert reader.next_call() is None

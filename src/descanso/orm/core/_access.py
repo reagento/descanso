@@ -11,7 +11,7 @@ _MISSING = object()
 
 
 def read(data: object, name: str) -> object:
-    """Return the attribute or the item, `MISSING` if there is none."""
+    """Return the attribute or the item, check absence with `is_missing()`."""
     if isinstance(data, Mapping):
         return data.get(name, _MISSING)
     return getattr(data, name, _MISSING)

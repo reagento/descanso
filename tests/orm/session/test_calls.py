@@ -6,10 +6,10 @@ import pytest
 from adaptix import Omitted
 
 from descanso.orm import (
+    KeySourceError,
     MissingRelatedError,
     MissingSourceError,
     OneResultError,
-    PrimaryKeySourceError,
     Registry,
     Session,
     UnexpectedDataError,
@@ -114,7 +114,7 @@ def test_get_missing(session: RepositorySession):
 
 
 def test_get_without_source(session: RepositorySession):
-    with pytest.raises(PrimaryKeySourceError) as error:
+    with pytest.raises(KeySourceError) as error:
         session.get(Post, 1)
 
     assert error.value.model is Post
@@ -137,7 +137,7 @@ def test_populate_returns_known_models(session: RepositorySession):
     assert session.populate(copy) is articles[0]
 
 
-def test_sources_with_common_primary_key(session: RepositorySession):
+def test_relationships_by_two_keys_of_one_model(session: RepositorySession):
     row = {"id": 1, "inviter_id": 1, "email": "user1@test"}
 
     invite = session.populate(retort.load(row, Invite))
@@ -146,7 +146,7 @@ def test_sources_with_common_primary_key(session: RepositorySession):
     assert invite.inviter is invite.invitees[0]
 
 
-def test_relationships_with_one_condition(session: RepositorySession):
+def test_one_condition_in_two_relationships(session: RepositorySession):
     review = session.populate(retort.load({"id": 1, "author_id": 2}, Review))
 
     assert review.author is review.first_author

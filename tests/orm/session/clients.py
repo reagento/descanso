@@ -1,8 +1,17 @@
 """Descanso clients of the test API and sessions over them."""
 
+from dataclasses import dataclass
+
 from descanso import JsonRPCBuilder, RestBuilder
 from descanso.http.httpx import AsyncHttpxClient, HttpxClient
-from descanso.orm import AsyncSession, Session, batch, field, source
+from descanso.orm import (
+    AsyncSession,
+    OffsetPagination,
+    Session,
+    batch,
+    field,
+    source,
+)
 from descanso.retry import RetryUnavailable
 from ..mapping import retort
 from ..models import (
@@ -61,12 +70,22 @@ class AsyncApi(Api, AsyncHttpxClient):
     pass
 
 
+@dataclass
+class UserPage:
+    results: list[User]
+    count: int
+
+
 class Directory(HttpxClient):
     """JSON-RPC client."""
 
     @rpc("users.get")
     def get_users(self, body: list[int]) -> list[User]:
         """Return users by ids."""
+
+    @rpc("users.search")
+    def search(self, **params: object) -> UserPage:
+        """Return a page of users, filters are sent as one object."""
 
 
 class ArticleSources:
@@ -114,6 +133,18 @@ class DirectorySession(ArticleSources, Session):
     """Users are loaded with JSON-RPC."""
 
     users = source(Directory.get_users, model=User, by={"id": "body"})
+
+
+class SearchDirectorySession(ArticleSources, Session):
+    """Users are found with JSON-RPC, filters and pages in one object."""
+
+    users = source(
+        Directory.search,
+        model=User,
+        path=field.results,
+        by={"id": "ids"},
+        pagination=OffsetPagination(limit=1, total=field.count),
+    )
 
 
 class MixedSession(ApiSources, Session):

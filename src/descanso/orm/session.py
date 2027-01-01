@@ -13,10 +13,12 @@ from collections.abc import (
     Sequence,
 )
 from dataclasses import dataclass, replace
+from functools import partial
 from inspect import getattr_static, signature
 from typing import Concatenate, Generic, ParamSpec, TypeVar, overload
 
 from descanso.api.method_descriptor import MethodBinder
+from descanso.orm.core._key import Key, is_valid_key
 from descanso.orm.core.assemble.identity_map import IdentityMap
 from descanso.orm.core.declare.paths import FieldPath, field, plain_steps
 from descanso.orm.core.declare.registry import Registry
@@ -24,15 +26,20 @@ from descanso.orm.core.errors import (
     AsyncMethodError,
     ClientNotFoundError,
     DuplicateSourceError,
+    KeyDeclarationError,
     OneResultError,
     UnexpectedDataError,
     UnknownArgumentError,
 )
-from descanso.orm.core.fetch.arguments import (
-    BuildKwargs,
-    CallBuilder,
-    CallSignature,
+from descanso.orm.core.execution import (
+    AsyncExecutor,
+    AsyncRunner,
+    Executor,
+    Loading,
+    Runner,
+    StepCall,
 )
+from descanso.orm.core.fetch.arguments import CallSignature
 from descanso.orm.core.fetch.keys import KeyArgument, key_argument
 from descanso.orm.core.fetch.pagination import Pagination
 from descanso.orm.core.fetch.steps import (
@@ -42,26 +49,22 @@ from descanso.orm.core.fetch.steps import (
     StepSpec,
 )
 from descanso.orm.core.resolver import (
-    Loading,
     Resolver,
-    StepCall,
     check_chains,
     check_sources,
     read_pages,
-    run,
-    run_async,
 )
 
 _ParamSpec = ParamSpec("_ParamSpec")
 _ResultT = TypeVar("_ResultT")
 _ModelT = TypeVar("_ModelT")
 _ClientT = TypeVar("_ClientT")
-_SpecT = TypeVar("_SpecT", bound=StepSpec[object])
 _ResultT_co = TypeVar("_ResultT_co", covariant=True)
 _ModelT_co = TypeVar("_ModelT_co", covariant=True)
 
-# how `by` names arguments: a name for `batch()`, `batch()` or `single()`
-KeysBy = Mapping[str, str | KeyArgument]
+# arguments of keys in `by`: `batch()`, `single()` or a name for `batch()`
+# a dict declared apart from the call is typed as `dict[Key, ...]`
+KeysBy = Mapping[Key, str | KeyArgument]
 
 
 class Source(Generic[_ParamSpec, _ResultT, _ModelT]):
@@ -72,7 +75,7 @@ class Source(Generic[_ParamSpec, _ResultT, _ModelT]):
         self.spec = spec
 
     def __set_name__(self, owner: type, name: str) -> None:
-        self.spec = renamed(self.spec, f"{owner.__name__}.{name}")
+        self.spec = replace(self.spec, name=f"{owner.__name__}.{name}")
 
     @overload
     def __get__(
@@ -113,7 +116,7 @@ class Select(Generic[_ParamSpec, _ResultT, _ModelT]):
         self.spec = spec
 
     def __set_name__(self, owner: type, name: str) -> None:
-        self.spec = renamed(self.spec, f"{owner.__name__}.{name}")
+        self.spec = replace(self.spec, name=f"{owner.__name__}.{name}")
 
     @overload
     def __get__(
@@ -146,10 +149,6 @@ class Select(Generic[_ParamSpec, _ResultT, _ModelT]):
         return instance.bind_select(self)
 
 
-def renamed(spec: _SpecT, name: str) -> _SpecT:
-    return replace(spec, name=name, call=spec.call.renamed(name))
-
-
 def method_signature(
     method: MethodBinder[..., _ResultT] | Callable[..., object],
 ) -> CallSignature:
@@ -163,20 +162,17 @@ def method_signature(
     return CallSignature(full.replace(parameters=parameters))
 
 
-def call_parts(
-    method: MethodBinder[..., _ResultT] | Callable[..., object],
+def key_arguments(
+    method: object,
+    call_signature: CallSignature,
     by: KeysBy | None,
-    build_kwargs: BuildKwargs | None,
-) -> tuple[CallBuilder, dict[str, KeyArgument]]:
-    """Return the builder of arguments and checked arguments of keys."""
-    builder = CallBuilder(
-        repr(method), method_signature(method), build_kwargs,
-    )
+) -> dict[Key, KeyArgument]:
+    """Return arguments of keys, they must be accepted by the method."""
     arguments = {key: key_argument(item) for key, item in (by or {}).items()}
     for argument in arguments.values():
-        if not builder.inputs.accepts(argument.name):
+        if not call_signature.accepts(argument.name):
             raise UnknownArgumentError(repr(method), argument.name)
-    return builder, arguments
+    return arguments
 
 
 @overload
@@ -187,7 +183,6 @@ def source(
     path: FieldPath = field,
     by: KeysBy | None = None,
     pagination: Pagination | None = None,
-    build_kwargs: None = None,
 ) -> Source[_ParamSpec, _ResultT, _ModelT]: ...
 
 
@@ -202,7 +197,6 @@ def source(
     path: FieldPath = field,
     by: KeysBy | None = None,
     pagination: Pagination | None = None,
-    build_kwargs: None = None,
 ) -> Source[_ParamSpec, _ResultT, _ModelT]: ...
 
 
@@ -214,54 +208,16 @@ def source(
     path: FieldPath = field,
     by: KeysBy | None = None,
     pagination: Pagination | None = None,
-    build_kwargs: None = None,
 ) -> Source[_ParamSpec, _ResultT, _ModelT]: ...
 
 
-@overload
 def source(
-    method: MethodBinder[..., _ResultT],
+    method: MethodBinder[_ParamSpec, _ResultT] | Callable[..., object],
     *,
     model: type[_ModelT],
     path: FieldPath = field,
     by: KeysBy | None = None,
     pagination: Pagination | None = None,
-    build_kwargs: Callable[_ParamSpec, Mapping[str, object]],
-) -> Source[_ParamSpec, _ResultT, _ModelT]: ...
-
-
-@overload
-def source(
-    method: Callable[..., Coroutine[object, object, _ResultT]],
-    *,
-    model: type[_ModelT],
-    path: FieldPath = field,
-    by: KeysBy | None = None,
-    pagination: Pagination | None = None,
-    build_kwargs: Callable[_ParamSpec, Mapping[str, object]],
-) -> Source[_ParamSpec, _ResultT, _ModelT]: ...
-
-
-@overload
-def source(
-    method: Callable[..., _ResultT],
-    *,
-    model: type[_ModelT],
-    path: FieldPath = field,
-    by: KeysBy | None = None,
-    pagination: Pagination | None = None,
-    build_kwargs: Callable[_ParamSpec, Mapping[str, object]],
-) -> Source[_ParamSpec, _ResultT, _ModelT]: ...
-
-
-def source(
-    method: MethodBinder[..., _ResultT] | Callable[..., object],
-    *,
-    model: type[_ModelT],
-    path: FieldPath = field,
-    by: KeysBy | None = None,
-    pagination: Pagination | None = None,
-    build_kwargs: Callable[_ParamSpec, Mapping[str, object]] | None = None,
 ) -> Source[_ParamSpec, _ResultT, _ModelT]:
     """Declare a method of a client class as a source of models.
 
@@ -271,15 +227,14 @@ def source(
     to arguments receiving their values: a name or `batch()` passes lists,
     `single()` passes one value per call. It is used to load related
     models and by `Session.get()`. `pagination` describes pages of
-    a selection. `build_kwargs` builds keyword arguments of the method from
-    arguments of the source and parameters of pages.
+    a selection.
     """
-    builder, arguments = call_parts(method, by, build_kwargs)
+    call_signature = method_signature(method)
     spec = SourceSpec(
         name=repr(method),
         model=model,
-        call=builder,
-        by=arguments,
+        signature=call_signature,
+        by=key_arguments(method, call_signature, by),
         pagination=pagination,
         path=plain_steps(path, repr(method)),
     )
@@ -293,10 +248,9 @@ def select(
     model: type[_ModelT],
     keys: FieldPath,
     by: KeysBy | None = None,
-    resolve_by: str | None = None,
+    resolve_by: Key | None = None,
     group_by: FieldPath | None = None,
     pagination: Pagination | None = None,
-    build_kwargs: None = None,
 ) -> Select[_ParamSpec, _ResultT, _ModelT]: ...
 
 
@@ -310,10 +264,9 @@ def select(
     model: type[_ModelT],
     keys: FieldPath,
     by: KeysBy | None = None,
-    resolve_by: str | None = None,
+    resolve_by: Key | None = None,
     group_by: FieldPath | None = None,
     pagination: Pagination | None = None,
-    build_kwargs: None = None,
 ) -> Select[_ParamSpec, _ResultT, _ModelT]: ...
 
 
@@ -324,65 +277,21 @@ def select(
     model: type[_ModelT],
     keys: FieldPath,
     by: KeysBy | None = None,
-    resolve_by: str | None = None,
+    resolve_by: Key | None = None,
     group_by: FieldPath | None = None,
     pagination: Pagination | None = None,
-    build_kwargs: None = None,
-) -> Select[_ParamSpec, _ResultT, _ModelT]: ...
-
-
-@overload
-def select(
-    method: MethodBinder[..., _ResultT],
-    *,
-    model: type[_ModelT],
-    keys: FieldPath,
-    by: KeysBy | None = None,
-    resolve_by: str | None = None,
-    group_by: FieldPath | None = None,
-    pagination: Pagination | None = None,
-    build_kwargs: Callable[_ParamSpec, Mapping[str, object]],
-) -> Select[_ParamSpec, _ResultT, _ModelT]: ...
-
-
-@overload
-def select(
-    method: Callable[..., Coroutine[object, object, _ResultT]],
-    *,
-    model: type[_ModelT],
-    keys: FieldPath,
-    by: KeysBy | None = None,
-    resolve_by: str | None = None,
-    group_by: FieldPath | None = None,
-    pagination: Pagination | None = None,
-    build_kwargs: Callable[_ParamSpec, Mapping[str, object]],
-) -> Select[_ParamSpec, _ResultT, _ModelT]: ...
-
-
-@overload
-def select(
-    method: Callable[..., _ResultT],
-    *,
-    model: type[_ModelT],
-    keys: FieldPath,
-    by: KeysBy | None = None,
-    resolve_by: str | None = None,
-    group_by: FieldPath | None = None,
-    pagination: Pagination | None = None,
-    build_kwargs: Callable[_ParamSpec, Mapping[str, object]],
 ) -> Select[_ParamSpec, _ResultT, _ModelT]: ...
 
 
 def select(
-    method: MethodBinder[..., _ResultT] | Callable[..., object],
+    method: MethodBinder[_ParamSpec, _ResultT] | Callable[..., object],
     *,
     model: type[_ModelT],
     keys: FieldPath,
     by: KeysBy | None = None,
-    resolve_by: str | None = None,
+    resolve_by: Key | None = None,
     group_by: FieldPath | None = None,
     pagination: Pagination | None = None,
-    build_kwargs: Callable[_ParamSpec, Mapping[str, object]] | None = None,
 ) -> Select[_ParamSpec, _ResultT, _ModelT]:
     """Declare a method returning keys of models as a step of a chain.
 
@@ -392,12 +301,12 @@ def select(
     per found key, it tells which found keys belong to which value when
     lists of values are passed. Other parameters work like in `source()`.
     """
-    builder, arguments = call_parts(method, by, build_kwargs)
+    call_signature = method_signature(method)
     spec = SelectSpec(
         name=repr(method),
         model=model,
-        call=builder,
-        by=arguments,
+        signature=call_signature,
+        by=key_arguments(method, call_signature, by),
         pagination=pagination,
         keys=tuple(keys),
         group_by=None if group_by is None else tuple(group_by),
@@ -448,7 +357,7 @@ class StepBinding(Generic[_ResultT_co, _ModelT_co]):
         kwargs: Mapping[str, object],
     ) -> PageReader:
         """Return the reader of all pages for a call of the declaration."""
-        return PageReader(self.spec, self.spec.call.inputs.bind(args, kwargs))
+        return PageReader(self.spec, self.spec.signature.bind(args, kwargs))
 
 
 class BaseSession:
@@ -464,7 +373,10 @@ class BaseSession:
         self,
         registry: Registry,
         clients: Mapping[type[_ClientT], _ClientT],
+        *,
+        concurrent: bool = False,
     ) -> None:
+        """`concurrent` tells if independent calls may run at once."""
         self.identity_map = IdentityMap()
         declarations = declarations_of(type(self))
         self._owners: dict[object, tuple[object, str]] = {
@@ -479,7 +391,9 @@ class BaseSession:
         check_chains(registry, selects, index)
         models = [binding.spec.model for binding in bindings]
         check_sources(registry, models, index)
-        self._resolver = Resolver(registry, self.identity_map, index)
+        self._resolver = Resolver(
+            registry, self.identity_map, index, concurrent=concurrent,
+        )
 
     def _binding(
         self,
@@ -496,15 +410,31 @@ class Session(BaseSession):
 
     `registry` is configured mappers, `clients` are client instances keyed
     by their classes. Loaded models are reused until `identity_map` is
-    cleared, different sessions never share models.
+    cleared, different sessions never share models. Without `executor`
+    methods are called one by one. With an executor, such as
+    `ThreadPoolExecutor`, independent calls run concurrently in its
+    threads, see `Executor`. The executor is owned by the caller.
     """
+
+    def __init__(
+        self,
+        registry: Registry,
+        clients: Mapping[type[_ClientT], _ClientT],
+        *,
+        executor: Executor | None = None,
+    ) -> None:
+        super().__init__(registry, clients, concurrent=executor is not None)
+        self._runner = Runner(executor)
 
     def bind_source(
         self,
         declaration: Source[_ParamSpec, _ResultT, _ModelT],
     ) -> "BoundSource[_ParamSpec, _ResultT, _ModelT]":
         return BoundSource(
-            self._resolver, self._binding(declaration), declaration.spec,
+            self._resolver,
+            self._runner,
+            self._binding(declaration),
+            declaration.spec,
         )
 
     def bind_select(
@@ -512,15 +442,26 @@ class Session(BaseSession):
         declaration: Select[_ParamSpec, _ResultT, _ModelT],
     ) -> "BoundSelect[_ParamSpec, _ResultT, _ModelT]":
         return BoundSelect(
-            self._resolver, self._binding(declaration), declaration.spec,
+            self._resolver,
+            self._runner,
+            self._binding(declaration),
+            declaration.spec,
         )
 
-    def get(self, model: type[_ModelT], key: object) -> _ModelT | None:
-        """Return the model by primary key or None if it is not found.
+    def get(
+        self,
+        model: type[_ModelT],
+        key: object,
+        *,
+        by: Key | None = None,
+    ) -> _ModelT | None:
+        """Return the model by primary key or unique key `by`, None if absent.
 
-        Known models are returned without requests.
+        `by` names a unique key to find the model by, such as ``"email"``
+        or ``("tenant_id", "username")``. Known models and missing values
+        of unique keys are returned without requests.
         """
-        return run(self._resolver.get(model, key))
+        return self._runner.run(self._resolver.get(model, key, by))
 
     @overload
     def populate(self, models: list[_ModelT]) -> list[_ModelT]: ...
@@ -533,26 +474,37 @@ class Session(BaseSession):
 
         Returns the models to use: known models replace the given ones.
         """
-        roots = models if isinstance(models, list) else [models]
-        if not roots:
-            return []
-        loading = self._resolver.load_roots(model_of(roots), roots)
-        return replace_roots(models, run(loading))
+        return self._runner.run(populated(self._resolver, models))
 
 
 class AsyncSession(BaseSession):
     """Loading of related models through async clients.
 
     It works like `Session`, await calls of sources and `get()`. Sync
-    methods of clients other than Descanso may be sources too.
+    methods of clients other than Descanso may be sources too. With
+    `executor` independent calls run concurrently, `AsyncioExecutor` limits
+    their number. Without it methods are called one by one.
     """
+
+    def __init__(
+        self,
+        registry: Registry,
+        clients: Mapping[type[_ClientT], _ClientT],
+        *,
+        executor: AsyncExecutor | None = None,
+    ) -> None:
+        super().__init__(registry, clients, concurrent=executor is not None)
+        self._runner = AsyncRunner(executor)
 
     def bind_source(
         self,
         declaration: Source[_ParamSpec, _ResultT, _ModelT],
     ) -> "AsyncBoundSource[_ParamSpec, _ResultT, _ModelT]":
         return AsyncBoundSource(
-            self._resolver, self._binding(declaration), declaration.spec,
+            self._resolver,
+            self._runner,
+            self._binding(declaration),
+            declaration.spec,
         )
 
     def bind_select(
@@ -560,15 +512,24 @@ class AsyncSession(BaseSession):
         declaration: Select[_ParamSpec, _ResultT, _ModelT],
     ) -> "AsyncBoundSelect[_ParamSpec, _ResultT, _ModelT]":
         return AsyncBoundSelect(
-            self._resolver, self._binding(declaration), declaration.spec,
+            self._resolver,
+            self._runner,
+            self._binding(declaration),
+            declaration.spec,
         )
 
-    async def get(self, model: type[_ModelT], key: object) -> _ModelT | None:
-        """Return the model by primary key or None if it is not found.
+    async def get(
+        self,
+        model: type[_ModelT],
+        key: object,
+        *,
+        by: Key | None = None,
+    ) -> _ModelT | None:
+        """Return the model by primary key or unique key `by`, None if absent.
 
-        Known models are returned without requests.
+        `by` names a unique key, see `Session.get()`.
         """
-        return await run_async(self._resolver.get(model, key))
+        return await self._runner.run(self._resolver.get(model, key, by))
 
     @overload
     async def populate(self, models: list[_ModelT]) -> list[_ModelT]: ...
@@ -581,20 +542,37 @@ class AsyncSession(BaseSession):
 
         Returns the models to use: known models replace the given ones.
         """
-        roots = models if isinstance(models, list) else [models]
-        if not roots:
-            return []
-        loading = self._resolver.load_roots(model_of(roots), roots)
-        return replace_roots(models, await run_async(loading))
+        return await self._runner.run(populated(self._resolver, models))
+
+
+def populated(resolver: Resolver, models: object) -> Loading[object]:
+    """Load relationships of a model or a list of models.
+
+    Returns them in the same shape, known models replace the given ones.
+    """
+    roots = models if isinstance(models, list) else [models]
+    if not roots:
+        return []
+    loaded = yield from resolver.load_roots(model_of(roots), roots)
+    return replace_roots(models, loaded)
 
 
 def source_models(
+    resolver: Resolver,
     binding: StepBinding[object, object],
     spec: SourceSpec[_ModelT],
     reader: PageReader,
+    *,
+    one: bool,
 ) -> Loading[list[_ModelT]]:
-    """Return models of all pages of a source."""
-    return (yield from read_pages(binding, reader, spec.models))
+    """Load models of all pages of a source with their relationships.
+
+    If `one` is true, exactly one model must be found.
+    """
+    models = yield from read_pages(binding, reader, spec.models)
+    if one and len(models) != 1:
+        raise OneResultError(spec.name, len(models))
+    return (yield from resolver.load_roots(spec.model, models))
 
 
 def select_keys(
@@ -602,7 +580,7 @@ def select_keys(
     spec: SelectSpec[object],
     reader: PageReader,
 ) -> Loading[list[object]]:
-    """Return keys found on all pages of a select."""
+    """Return keys found on all pages of a select, in order with repeats."""
     return (yield from read_pages(binding, reader, spec.found_keys))
 
 
@@ -614,7 +592,7 @@ def found_models(
     *,
     one: bool,
 ) -> Loading[list[_ModelT]]:
-    """Return models of keys found on all pages of a select."""
+    """Load models of keys found on all pages with their relationships."""
     keys = yield from select_keys(binding, spec, reader)
     return (yield from resolver.load_found(spec, keys, one=one))
 
@@ -630,10 +608,12 @@ class BoundSource(Generic[_ParamSpec, _ResultT, _ModelT]):
     def __init__(
         self,
         resolver: Resolver,
+        runner: Runner,
         binding: StepBinding[_ResultT, _ModelT],
         spec: SourceSpec[_ModelT],
     ) -> None:
         self._resolver = resolver
+        self._runner = runner
         self._binding = binding
         self._spec = spec
 
@@ -642,35 +622,30 @@ class BoundSource(Generic[_ParamSpec, _ResultT, _ModelT]):
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> _ResultT:
-        response = self._binding.call(*self._binding.first_page(args, kwargs))
-        return run(self._resolver.complete(self._spec, response))
+        call = self._binding.first_page(args, kwargs)
+        response = self._runner.call(partial(self._binding.call, *call))
+        return self._runner.run(self._resolver.complete(self._spec, response))
 
     def one(
         self,
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> _ModelT:
-        reader = self._binding.reader(args, kwargs)
-        models = run(source_models(self._binding, self._spec, reader))
-        if len(models) != 1:
-            raise OneResultError(self._spec.name, len(models))
-        return self._load(models)[0]
+        return self._models(args, kwargs, one=True)[0]
 
     def all(
         self,
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> list[_ModelT]:
-        reader = self._binding.reader(args, kwargs)
-        models = run(source_models(self._binding, self._spec, reader))
-        return self._load(models)
+        return self._models(args, kwargs, one=False)
 
     def iterate(
         self,
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> Iterator[_ModelT]:
-        for response in responses(self._binding, args, kwargs):
+        for response in responses(self._runner, self._binding, args, kwargs):
             yield from self._load(self._spec.models(response))
 
     def pages(
@@ -678,11 +653,25 @@ class BoundSource(Generic[_ParamSpec, _ResultT, _ModelT]):
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> Iterator[_ResultT]:
-        for response in responses(self._binding, args, kwargs):
-            yield run(self._resolver.complete(self._spec, response))
+        for response in responses(self._runner, self._binding, args, kwargs):
+            loading = self._resolver.complete(self._spec, response)
+            yield self._runner.run(loading)
 
     def _load(self, models: Sequence[_ModelT]) -> list[_ModelT]:
-        return run(self._resolver.load_roots(self._spec.model, models))
+        loading = self._resolver.load_roots(self._spec.model, models)
+        return self._runner.run(loading)
+
+    def _models(
+        self,
+        args: Sequence[object],
+        kwargs: Mapping[str, object],
+        *,
+        one: bool,
+    ) -> list[_ModelT]:
+        reader = self._binding.reader(args, kwargs)
+        return self._runner.run(source_models(
+            self._resolver, self._binding, self._spec, reader, one=one,
+        ))
 
 
 class BoundSelect(Generic[_ParamSpec, _ResultT, _ModelT]):
@@ -697,10 +686,12 @@ class BoundSelect(Generic[_ParamSpec, _ResultT, _ModelT]):
     def __init__(
         self,
         resolver: Resolver,
+        runner: Runner,
         binding: StepBinding[_ResultT, _ModelT],
         spec: SelectSpec[_ModelT],
     ) -> None:
         self._resolver = resolver
+        self._runner = runner
         self._binding = binding
         self._spec = spec
 
@@ -709,14 +700,15 @@ class BoundSelect(Generic[_ParamSpec, _ResultT, _ModelT]):
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> _ResultT:
-        return self._binding.call(*self._binding.first_page(args, kwargs))
+        call = self._binding.first_page(args, kwargs)
+        return self._runner.call(partial(self._binding.call, *call))
 
     def pages(
         self,
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> Iterator[_ResultT]:
-        return responses(self._binding, args, kwargs)
+        return responses(self._runner, self._binding, args, kwargs)
 
     def keys(
         self,
@@ -724,7 +716,7 @@ class BoundSelect(Generic[_ParamSpec, _ResultT, _ModelT]):
         **kwargs: _ParamSpec.kwargs,
     ) -> list[object]:
         reader = self._binding.reader(args, kwargs)
-        return run(select_keys(self._binding, self._spec, reader))
+        return self._runner.run(select_keys(self._binding, self._spec, reader))
 
     def one(
         self,
@@ -745,9 +737,10 @@ class BoundSelect(Generic[_ParamSpec, _ResultT, _ModelT]):
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> Iterator[_ModelT]:
-        for response in responses(self._binding, args, kwargs):
+        for response in responses(self._runner, self._binding, args, kwargs):
             keys = self._spec.found_keys(response)
-            yield from run(self._resolver.load_found(self._spec, keys))
+            loading = self._resolver.load_found(self._spec, keys)
+            yield from self._runner.run(loading)
 
     def _found(
         self,
@@ -757,12 +750,13 @@ class BoundSelect(Generic[_ParamSpec, _ResultT, _ModelT]):
         one: bool,
     ) -> list[_ModelT]:
         reader = self._binding.reader(args, kwargs)
-        return run(found_models(
+        return self._runner.run(found_models(
             self._resolver, self._binding, self._spec, reader, one=one,
         ))
 
 
 def responses(
+    runner: Runner,
     binding: StepBinding[_ResultT, object],
     args: Sequence[object],
     kwargs: Mapping[str, object],
@@ -770,12 +764,13 @@ def responses(
     """Yield responses of all pages, the next page is requested lazily."""
     reader = binding.reader(args, kwargs)
     while (call := reader.next_call()) is not None:
-        response = binding.call(*call)
+        response = runner.call(partial(binding.call, *call))
         reader.accept(response)
         yield response
 
 
 async def async_responses(
+    runner: AsyncRunner,
     binding: StepBinding[_ResultT, object],
     args: Sequence[object],
     kwargs: Mapping[str, object],
@@ -783,7 +778,7 @@ async def async_responses(
     """Yield responses of all pages, the next page is requested lazily."""
     reader = binding.reader(args, kwargs)
     while (call := reader.next_call()) is not None:
-        response = await binding.call_async(*call)
+        response = await runner.call(partial(binding.call_async, *call))
         reader.accept(response)
         yield response
 
@@ -794,10 +789,12 @@ class AsyncBoundSource(Generic[_ParamSpec, _ResultT, _ModelT]):
     def __init__(
         self,
         resolver: Resolver,
+        runner: AsyncRunner,
         binding: StepBinding[_ResultT, _ModelT],
         spec: SourceSpec[_ModelT],
     ) -> None:
         self._resolver = resolver
+        self._runner = runner
         self._binding = binding
         self._spec = spec
 
@@ -807,36 +804,33 @@ class AsyncBoundSource(Generic[_ParamSpec, _ResultT, _ModelT]):
         **kwargs: _ParamSpec.kwargs,
     ) -> _ResultT:
         call = self._binding.first_page(args, kwargs)
-        response = await self._binding.call_async(*call)
-        return await run_async(self._resolver.complete(self._spec, response))
+        response = await self._runner.call(
+            partial(self._binding.call_async, *call),
+        )
+        loading = self._resolver.complete(self._spec, response)
+        return await self._runner.run(loading)
 
     async def one(
         self,
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> _ModelT:
-        reader = self._binding.reader(args, kwargs)
-        loading = source_models(self._binding, self._spec, reader)
-        models = await run_async(loading)
-        if len(models) != 1:
-            raise OneResultError(self._spec.name, len(models))
-        return (await self._load(models))[0]
+        return (await self._models(args, kwargs, one=True))[0]
 
     async def all(
         self,
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> list[_ModelT]:
-        reader = self._binding.reader(args, kwargs)
-        loading = source_models(self._binding, self._spec, reader)
-        return await self._load(await run_async(loading))
+        return await self._models(args, kwargs, one=False)
 
     async def iterate(
         self,
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> AsyncIterator[_ModelT]:
-        async for response in async_responses(self._binding, args, kwargs):
+        pages = async_responses(self._runner, self._binding, args, kwargs)
+        async for response in pages:
             for model in await self._load(self._spec.models(response)):
                 yield model
 
@@ -845,13 +839,26 @@ class AsyncBoundSource(Generic[_ParamSpec, _ResultT, _ModelT]):
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> AsyncIterator[_ResultT]:
-        async for response in async_responses(self._binding, args, kwargs):
+        pages = async_responses(self._runner, self._binding, args, kwargs)
+        async for response in pages:
             loading = self._resolver.complete(self._spec, response)
-            yield await run_async(loading)
+            yield await self._runner.run(loading)
 
     async def _load(self, models: Sequence[_ModelT]) -> list[_ModelT]:
         loading = self._resolver.load_roots(self._spec.model, models)
-        return await run_async(loading)
+        return await self._runner.run(loading)
+
+    async def _models(
+        self,
+        args: Sequence[object],
+        kwargs: Mapping[str, object],
+        *,
+        one: bool,
+    ) -> list[_ModelT]:
+        reader = self._binding.reader(args, kwargs)
+        return await self._runner.run(source_models(
+            self._resolver, self._binding, self._spec, reader, one=one,
+        ))
 
 
 class AsyncBoundSelect(Generic[_ParamSpec, _ResultT, _ModelT]):
@@ -860,10 +867,12 @@ class AsyncBoundSelect(Generic[_ParamSpec, _ResultT, _ModelT]):
     def __init__(
         self,
         resolver: Resolver,
+        runner: AsyncRunner,
         binding: StepBinding[_ResultT, _ModelT],
         spec: SelectSpec[_ModelT],
     ) -> None:
         self._resolver = resolver
+        self._runner = runner
         self._binding = binding
         self._spec = spec
 
@@ -873,14 +882,16 @@ class AsyncBoundSelect(Generic[_ParamSpec, _ResultT, _ModelT]):
         **kwargs: _ParamSpec.kwargs,
     ) -> _ResultT:
         call = self._binding.first_page(args, kwargs)
-        return await self._binding.call_async(*call)
+        return await self._runner.call(
+            partial(self._binding.call_async, *call),
+        )
 
     def pages(
         self,
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> AsyncIterator[_ResultT]:
-        return async_responses(self._binding, args, kwargs)
+        return async_responses(self._runner, self._binding, args, kwargs)
 
     async def keys(
         self,
@@ -888,7 +899,8 @@ class AsyncBoundSelect(Generic[_ParamSpec, _ResultT, _ModelT]):
         **kwargs: _ParamSpec.kwargs,
     ) -> list[object]:
         reader = self._binding.reader(args, kwargs)
-        return await run_async(select_keys(self._binding, self._spec, reader))
+        loading = select_keys(self._binding, self._spec, reader)
+        return await self._runner.run(loading)
 
     async def one(
         self,
@@ -909,10 +921,11 @@ class AsyncBoundSelect(Generic[_ParamSpec, _ResultT, _ModelT]):
         *args: _ParamSpec.args,
         **kwargs: _ParamSpec.kwargs,
     ) -> AsyncIterator[_ModelT]:
-        async for response in async_responses(self._binding, args, kwargs):
+        pages = async_responses(self._runner, self._binding, args, kwargs)
+        async for response in pages:
             keys = self._spec.found_keys(response)
             loading = self._resolver.load_found(self._spec, keys)
-            for model in await run_async(loading):
+            for model in await self._runner.run(loading):
                 yield model
 
     async def _found(
@@ -923,7 +936,7 @@ class AsyncBoundSelect(Generic[_ParamSpec, _ResultT, _ModelT]):
         one: bool,
     ) -> list[_ModelT]:
         reader = self._binding.reader(args, kwargs)
-        return await run_async(found_models(
+        return await self._runner.run(found_models(
             self._resolver, self._binding, self._spec, reader, one=one,
         ))
 
@@ -972,11 +985,17 @@ def attribute_of(cls: type, client: object, method: object) -> str | None:
 
 def step_index(
     bindings: Sequence[StepCall],
-) -> dict[tuple[type, str], tuple[StepCall, KeyArgument]]:
+) -> dict[tuple[type, Key], tuple[StepCall, KeyArgument]]:
     """Return steps loading models by keys."""
-    index: dict[tuple[type, str], tuple[StepCall, KeyArgument]] = {}
+    index: dict[tuple[type, Key], tuple[StepCall, KeyArgument]] = {}
     for binding in bindings:
         spec = binding.spec
+        keys = list(spec.by)
+        if isinstance(spec, SelectSpec) and spec.resolve_by is not None:
+            keys.append(spec.resolve_by)
+        for key in keys:
+            if not is_valid_key(key):
+                raise KeyDeclarationError(spec.model, key)
         for key, argument in spec.by.items():
             if (spec.model, key) in index:
                 raise DuplicateSourceError(spec.model, key)

@@ -17,10 +17,10 @@ from descanso.orm.core.errors import (
 class Pagination(Protocol):
     """Parameters of the first page and of every next one.
 
-    `next_params()` gets the response, arguments of its request before
-    `build_kwargs` and the number of items in it: models of a source or
-    keys of a select. It returns parameters replacing the ones of the last
-    request or None after the last page.
+    `next_params()` gets the response, arguments of its request and the
+    number of items in it: models of a source or keys of a select. It
+    returns parameters replacing the ones of the last request or None after
+    the last page.
     """
 
     def first_params(self) -> Mapping[str, object]:
@@ -58,7 +58,7 @@ class OffsetPagination(Pagination):
         self._limit_param = limit_param
 
     def first_params(self) -> Mapping[str, object]:
-        return self._params(0)
+        return {self._offset_param: 0, self._limit_param: self._limit}
 
     def next_params(
         self,
@@ -78,9 +78,6 @@ class OffsetPagination(Pagination):
         if not received:
             raise EmptyPageError(offset, total)
         return {self._offset_param: offset}
-
-    def _params(self, offset: int) -> Mapping[str, object]:
-        return {self._offset_param: offset, self._limit_param: self._limit}
 
     def __repr__(self) -> str:
         return f"OffsetPagination(limit={self._limit})"

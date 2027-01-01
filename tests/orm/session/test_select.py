@@ -1,6 +1,8 @@
 """Chains of selects loading comments of articles."""
 
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Iterator, Sequence
+from dataclasses import dataclass
+from dataclasses import field as dataclass_field
 
 import pytest
 
@@ -201,16 +203,6 @@ def test_explicit_search_does_not_complete_collections(
     assert calls_of(search, "search") == [[1], [1, 2]]
 
 
-def test_complete_collections_are_reused(
-    session: SearchSession,
-    search: CommentSearch,
-):
-    session.articles()
-    session.articles()
-
-    assert calls_of(search, "search") == [[1, 2]]
-
-
 @pytest.fixture
 def references(
     mappers: Registry,
@@ -233,7 +225,7 @@ def test_steps_of_chain(references: ReferenceSession, search: CommentSearch):
     ]
 
 
-def test_transitions_are_reused(
+def test_transitions_are_resolved_again(
     references: ReferenceSession,
     search: CommentSearch,
 ):
@@ -242,10 +234,11 @@ def test_transitions_are_reused(
     comments = references.search.all(parent_id=1)
 
     assert [comment.id for comment in comments] == [10, 11]
-    assert calls_of(search, "resolve") == [["c10", "c11"]]
+    assert calls_of(search, "resolve") == [["c10", "c11"], ["c10", "c11"]]
+    assert calls_of(search, "get_comments") == [[10, 11]]
 
 
-def test_clear_removes_transitions(
+def test_clear_removes_models(
     references: ReferenceSession,
     search: CommentSearch,
 ):
@@ -254,7 +247,7 @@ def test_clear_removes_transitions(
 
     references.search.all(parent_id=1)
 
-    assert len(calls_of(search, "resolve")) == 2
+    assert len(calls_of(search, "get_comments")) == 2
 
 
 def test_missing_found_model(session: SearchSession, search: CommentSearch):
@@ -308,7 +301,10 @@ class BatchArticleSession(SearchSources, Session):
     )
 
 
-def test_group_by_argument(repository: Repository, search: CommentSearch):
+def test_found_keys_grouped_by_argument(
+    repository: Repository,
+    search: CommentSearch,
+):
     clients = {Repository: repository, CommentSearch: search}
     session = SingleArticleSession(mappers_with_article_key(), clients)
 
@@ -360,7 +356,7 @@ def test_passed_page_params_win(session: SearchSession):
     assert session.search.keys(parent_ids=[1], offset=1) == [11]
 
 
-def test_client_errors_are_raised(
+def test_stop_iteration_of_client_is_raised(
     session: SearchSession,
     search: CommentSearch,
 ):
@@ -391,43 +387,6 @@ def test_group_by_skips_keys_of_other_values(
     first, second = session.articles()
 
     assert (first.comments, second.comments) == ([], [])
-
-
-class TwoRefsSession(SearchSession):
-    external = select(
-        CommentSearch.find,
-        model=Comment,
-        keys=field,
-        resolve_by="external_id",
-    )
-    legacy = select(
-        CommentSearch.find,
-        model=Comment,
-        keys=field,
-        resolve_by="legacy_id",
-    )
-    refs = select(
-        CommentSearch.resolve_refs,
-        model=Comment,
-        keys=field.each().id,
-        group_by=field.each().ref,
-        by={"external_id": "external_ids", "legacy_id": "legacy_ids"},
-    )
-
-
-def test_transitions_of_different_keys(
-    repository: Repository,
-    search: CommentSearch,
-    mappers: Registry,
-):
-    clients = {Repository: repository, CommentSearch: search}
-    session = TwoRefsSession(mappers, clients)
-    search.hits = [7]
-
-    external = session.external.one()
-    legacy = session.legacy.one()
-
-    assert (external.id, legacy.id) == (10, 11)
 
 
 def test_select_types(session: SearchSession, search: CommentSearch):
@@ -474,7 +433,7 @@ def test_found_key_of_several_values(
     assert [comment.id for comment in second.comments] == [12]
 
 
-def test_unrequested_groups_are_not_cached(
+def test_keys_of_other_values_do_not_complete_collections(
     repository: Repository,
     search: CommentSearch,
     mappers: Registry,
@@ -487,38 +446,6 @@ def test_unrequested_groups_are_not_cached(
     session.populate(second)
 
     assert calls_of(search, "moved") == [1, 2]
-
-
-class BuiltRefsSession(SearchSession):
-    external = select(
-        CommentSearch.find,
-        model=Comment,
-        keys=field,
-        resolve_by="external_id",
-    )
-    refs = select(
-        CommentSearch.resolve_refs,
-        model=Comment,
-        keys=field.each().id,
-        group_by=field.each().ref,
-        by={"external_id": "ids"},
-        build_kwargs=lambda ids: {"external_ids": ids},
-    )
-
-
-def test_built_transitions_are_not_shared(
-    repository: Repository,
-    search: CommentSearch,
-    mappers: Registry,
-):
-    clients = {Repository: repository, CommentSearch: search}
-    session = BuiltRefsSession(mappers, clients)
-    search.hits = [7]
-
-    session.external.all()
-    session.external.all()
-
-    assert len(calls_of(search, "resolve_refs")) == 2
 
 
 @pytest.mark.asyncio
@@ -543,30 +470,6 @@ def test_iterator_types(session: SearchSession, search: CommentSearch):
 
     assert [page["ids"] for page in pages] == [[10, 11]]
     assert [comment.id for comment in comments] == [10]
-
-
-class BuiltSearchSession(SearchSources, Session):
-    search = select(
-        CommentSearch.search,
-        model=Comment,
-        keys=field.ids,
-        by={"parent_id": "ids"},
-        build_kwargs=lambda ids: {"parent_ids": ids},
-    )
-
-
-def test_built_collections_are_not_shared(
-    repository: Repository,
-    search: CommentSearch,
-    mappers: Registry,
-):
-    clients = {Repository: repository, CommentSearch: search}
-    session = BuiltSearchSession(mappers, clients)
-
-    session.articles()
-
-    cache = session.identity_map
-    assert cache.find_collection(Comment, "parent_id", 1) is None
 
 
 class SmallBatchRefSession(SharedRefSession):
@@ -611,6 +514,55 @@ class LookupSession(Session):
     )
 
 
+class LookupWithSearchSession(LookupSession):
+    find = select(CommentSearch.find, model=Comment, keys=field)
+
+
+def test_model_with_other_primary_key(
+    repository: Repository,
+    search: CommentSearch,
+    mappers: Registry,
+):
+    clients = {Repository: repository, CommentSearch: search}
+    session = LookupWithSearchSession(mappers, clients)
+    search.hits = [10]
+    search.shifted = True  # "u10" leads to comment 11
+
+    with pytest.raises(MissingRelatedError) as error:
+        session.find.all()
+
+    assert error.value.value == 10
+    assert session.get(Comment, 10) is None
+
+
+class SingleLookupSession(Session):
+    users = source(Repository.get_users, model=User, by={"id": "ids"})
+    lookup = select(
+        CommentSearch.lookup_one,
+        model=Comment,
+        keys=field,
+        by={"id": single("comment_id")},
+        resolve_by="uuid",
+    )
+    by_uuid = source(
+        CommentSearch.get_by_uuid,
+        model=Comment,
+        by={"uuid": single("uuid")},
+    )
+
+
+def test_single_key_resolved_to_other_model(
+    repository: Repository,
+    search: CommentSearch,
+    mappers: Registry,
+):
+    clients = {Repository: repository, CommentSearch: search}
+    session = SingleLookupSession(mappers, clients)
+    search.shifted = True  # "u10" leads to comment 11
+
+    assert session.get(Comment, 10) is None
+
+
 def test_missing_model_by_select(
     repository: Repository,
     search: CommentSearch,
@@ -621,5 +573,192 @@ def test_missing_model_by_select(
 
     assert session.get(Comment, 404) is None
     assert session.get(Comment, 404) is None
-    assert session.get(Comment, 10).id == 10  # type: ignore[union-attr]
-    assert calls_of(search, "lookup") == [[404], [10]]
+    comment = session.get(Comment, 10)
+    assert comment is not None
+    assert comment.id == 10
+    assert calls_of(search, "lookup") == [[404], [404], [10]]
+
+
+@dataclass
+class Digest:
+    """Model with comments of an article."""
+
+    id: int
+    article_id: int
+    comments: list[Comment] = dataclass_field(default_factory=list)
+
+
+def digest_mappers() -> Registry:
+    mappers = Registry()
+    mappers.map_imperatively(
+        Digest,
+        properties={
+            "comments": Relationship(
+                Comment, local.article_id == remote.parent_id,
+            ),
+        },
+    )
+    mappers.map_imperatively(
+        Comment,
+        properties={
+            "author": Relationship(User, local.author_id == remote.id),
+        },
+    )
+    mappers.map_imperatively(User)
+    mappers.configure()
+    return mappers
+
+
+class PublishedSession(Session):
+    users = source(Repository.get_users, model=User, by={"id": "ids"})
+    search = select(
+        CommentSearch.search_published,
+        model=Comment,
+        keys=field,
+        by={"parent_id": "parent_ids"},
+    )
+    comments = source(
+        CommentSearch.get_comments,
+        model=Comment,
+        by={"id": "ids"},
+    )
+
+
+def test_complete_collections_ignore_defaults(
+    repository: Repository,
+    search: CommentSearch,
+):
+    clients = {Repository: repository, CommentSearch: search}
+    session = PublishedSession(digest_mappers(), clients)
+    session.populate(Digest(1, article_id=1))
+
+    digest = session.populate(Digest(2, article_id=1))
+
+    assert [comment.id for comment in digest.comments] == [10, 11]
+    assert calls_of(search, "search_published") == [[1]]
+
+
+@dataclass
+class Note:
+    """Model with comments of an article and comments by a reference."""
+
+    id: int
+    article_id: int
+    ref: str
+    comments: list[Comment] = dataclass_field(default_factory=list)
+    referenced: list[Comment] = dataclass_field(default_factory=list)
+
+
+def note_mappers() -> Registry:
+    mappers = Registry()
+    mappers.map_imperatively(
+        Note,
+        properties={
+            "comments": Relationship(
+                Comment, local.article_id == remote.parent_id,
+            ),
+            "referenced": Relationship(
+                Comment, local.ref == remote.external_id,
+            ),
+        },
+    )
+    mappers.map_imperatively(
+        Comment,
+        properties={
+            "author": Relationship(User, local.author_id == remote.id),
+        },
+    )
+    mappers.map_imperatively(User)
+    mappers.configure()
+    return mappers
+
+
+class NoteSession(Session):
+    users = source(Repository.get_users, model=User, by={"id": "ids"})
+    search = select(
+        CommentSearch.references,
+        model=Comment,
+        keys=field,
+        by={"parent_id": single("parent_id")},
+        resolve_by="external_id",
+    )
+    resolve = select(
+        CommentSearch.resolve,
+        model=Comment,
+        keys=field.each().id,
+        group_by=field.each().external_id,
+        by={"external_id": "external_ids"},
+    )
+    comments = source(
+        CommentSearch.get_comments,
+        model=Comment,
+        by={"id": "ids"},
+    )
+
+
+def test_transitions_are_shared_in_operation(
+    repository: Repository,
+    search: CommentSearch,
+):
+    clients = {Repository: repository, CommentSearch: search}
+    session = NoteSession(note_mappers(), clients)
+
+    note = session.populate(Note(1, article_id=1, ref="c10"))
+
+    assert [comment.id for comment in note.comments] == [10, 11]
+    assert [comment.id for comment in note.referenced] == [10]
+    assert calls_of(search, "resolve") == [["c10", "c11"]]
+
+
+@dataclass
+class Badge:
+    uuid: str
+    name: str
+
+
+@dataclass
+class Holder:
+    id: int
+    badge_uuid: str
+    badge: Badge | None = None
+
+
+class BadgeClient:
+    """Badges identified by `uuid`, calls are logged."""
+
+    def __init__(self) -> None:
+        self.requested: list[list[str]] = []
+
+    def search(self) -> list[str]:
+        return ["b2", "b1"]
+
+    def get_badges(self, uuids: Sequence[str]) -> list[Badge]:
+        self.requested.append(list(uuids))
+        return [Badge(uuid, f"badge {uuid}") for uuid in uuids]
+
+
+class BadgeSession(Session):
+    find = select(BadgeClient.search, model=Badge, keys=field)
+    badges = source(BadgeClient.get_badges, model=Badge, by={"uuid": "uuids"})
+
+
+def test_other_primary_key():
+    mappers = Registry()
+    mappers.map_imperatively(
+        Holder,
+        properties={
+            "badge": Relationship(Badge, local.badge_uuid == remote.uuid),
+        },
+    )
+    mappers.map_imperatively(Badge, primary_key="uuid")
+    mappers.configure()
+    client = BadgeClient()
+    session = BadgeSession(mappers, {BadgeClient: client})
+
+    badges = session.find.all()
+    holder = session.populate(Holder(1, "b1"))
+
+    assert [badge.uuid for badge in badges] == ["b2", "b1"]
+    assert holder.badge is badges[1]
+    assert session.get(Badge, "b2") is badges[0]
+    assert client.requested == [["b2", "b1"]]

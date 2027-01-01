@@ -15,6 +15,7 @@ from descanso.orm import (
     Registry,
 )
 from descanso.orm.core.assemble._plan import LoadingPlan
+from descanso.orm.core.assemble._queue import FetchRequest
 from ...mapping import retort
 from ...models import Article, Comment, Tag, User
 from ...rows import make_article, make_comment, make_tag, make_user
@@ -30,14 +31,23 @@ def user(user_id: int) -> User:
     return retort.load(make_user(user_id), User)
 
 
+def start_level(plan: LoadingPlan[Article]) -> list[FetchRequest]:
+    """Start all candidates of the next level."""
+    level = plan.next_level()
+    assert level is not None
+    return [
+        request
+        for candidate in level
+        if (request := plan.start(candidate)) is not None
+    ]
+
+
 def requests_of_level(plan: LoadingPlan[Article]) -> dict[str, list[object]]:
     """Return values of requests of the level keyed by the model name."""
-    requests = {}
-    while (request := plan.next_request()) is not None:
-        requests[request.mapper.cls.__name__] = list(request.values)
-        if len(requests) == 3:  # users, tags, comments
-            break
-    return requests
+    return {
+        request.mapper.cls.__name__: list(request.values)
+        for request in start_level(plan)
+    }
 
 
 def make_plan(
@@ -69,7 +79,7 @@ def test_next_level_waits_for_accept(plan: LoadingPlan[Article]):
     requests_of_level(plan)
 
     with pytest.raises(LoadingOrderError) as error:
-        plan.next_request()
+        plan.next_level()
 
     assert error.value.problem is LoadingOrderProblem.LEVEL_NOT_ACCEPTED
 
@@ -82,12 +92,11 @@ def test_result_waits_for_loading(plan: LoadingPlan[Article]):
 
 
 def test_duplicate_accept_is_rejected(plan: LoadingPlan[Article]):
-    request = plan.next_request()
-    assert request is not None
-    plan.accept(request, {})
+    request = start_level(plan)[0]
+    plan.accept(request, {}, [])
 
     with pytest.raises(LoadingOrderError) as error:
-        plan.accept(request, {})
+        plan.accept(request, {}, [])
 
     assert error.value.problem is LoadingOrderProblem.NOT_PENDING
 
@@ -96,9 +105,11 @@ def accept_level(
     plan: LoadingPlan[Article],
     models: dict[str, list[object]],
 ) -> None:
-    while (request := plan.next_request()) is not None:
-        plan.take(request.mapper, models.get(request.mapper.cls.__name__, []))
-        plan.accept(request, {})
+    for request in start_level(plan):
+        name = request.mapper.cls.__name__
+        new = plan.take(request.mapper, models.get(name, []))
+        plan.accept(request, {}, new)
+    assert plan.next_level() is None
 
 
 def test_result_sets_relationships(plan: LoadingPlan[Article]):
@@ -130,7 +141,7 @@ def test_known_model_is_returned(mappers: Registry):
     identity_map.add(User, 1, known)
     plan = make_plan(mappers, identity_map, User, [user(1)])
 
-    assert plan.next_request() is None
+    assert plan.next_level() is None
     assert plan.result() == [known]
     assert plan.result()[0] is known
 
@@ -167,16 +178,66 @@ def test_collections_are_given(plan: LoadingPlan[Article]):
         "User": [user(1)],
         "Tag": [retort.load(make_tag(3), Tag)],
     }
-    while (request := plan.next_request()) is not None:
+    for request in start_level(plan):
         name = request.mapper.cls.__name__
         if name == "Comment":
-            plan.take(request.mapper, [comment])
-            plan.accept(request, {2: [5]})
+            new = plan.take(request.mapper, [comment])
+            plan.accept(request, {2: [5]}, new)
         else:
-            plan.take(request.mapper, found[name])
-            plan.accept(request, {})
+            plan.accept(request, {}, plan.take(request.mapper, found[name]))
+    assert start_level(plan) == []  # the author of the comment is known
 
     first, second = plan.result()
 
     assert first.comments == []
     assert second.comments == [comment]
+
+
+def test_known_values_are_skipped_when_started(plan: LoadingPlan[Article]):
+    level = plan.next_level()
+    assert level is not None
+    users = next(item for item in level if item.mapper.cls is User)
+    plan.take(users.mapper, [user(1)])
+
+    assert plan.start(users) is None
+
+
+def test_level_waits_for_started_candidates(plan: LoadingPlan[Article]):
+    plan.next_level()
+
+    with pytest.raises(LoadingOrderError) as error:
+        plan.next_level()
+
+    assert error.value.problem is LoadingOrderProblem.LEVEL_NOT_ACCEPTED
+
+
+@dataclass
+class Person:
+    id: int
+
+
+@dataclass
+class Admin(Person):
+    pass
+
+
+def test_one_instance_for_two_mappers():
+    mappers = Registry()
+    mappers.map_imperatively(Admin)
+    mappers.map_imperatively(Person)
+    mappers.configure()
+    plan = LoadingPlan(mappers, IdentityMap(), Person)
+    person_mapper, admin_mapper = (
+        mappers.mapper_for(cls) for cls in (Person, Admin)
+    )
+    assert person_mapper is not None
+    assert admin_mapper is not None
+    admin = Admin(1)
+
+    as_person = plan.take(person_mapper, [admin])
+    as_admin = plan.take(admin_mapper, [admin])
+    plan.include(person_mapper, as_person)
+    plan.include(admin_mapper, as_admin)
+
+    assert plan.model(admin_mapper, 1) is admin
+    assert plan.model(person_mapper, 1) is admin

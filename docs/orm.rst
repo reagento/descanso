@@ -5,13 +5,11 @@ Related models (ORM)
 
 Often a response contains only an ID of a related object, and another
 request is needed to get the object itself. ``descanso.orm`` makes these
-requests for you: it collects IDs from all loaded objects, requests related
-objects in batches, page by page or through search methods, and puts them
-into your models.
+requests for you: it collects IDs from loaded models, requests related
+models in batches and puts them into fields of your models.
 
-Your client creates models as usual. A session finds IDs in them, loads
-related models and sets them to the fields of relationships. Models and
-clients do not depend on the ORM.
+Models and clients do not depend on the ORM: your client creates models as
+usual, a *session* finds IDs in them, loads related models and sets them.
 
 
 Quickstart
@@ -47,8 +45,8 @@ Install ``adaptix`` and ``requests`` for this example:
         author: User
 
 2. **Describe the mapping.** ``properties`` tell which fields are filled
-   with related objects. ``local`` is the model of the mapper, ``remote`` is
-   the related model. Here ``author_id`` of an article matches ``id`` of
+   with related models. ``local`` is the model of the mapping, ``remote``
+   is the related model. Here ``author_id`` of an article matches ``id`` of
    a user.
 
 .. code-block:: python
@@ -65,9 +63,12 @@ Install ``adaptix`` and ``requests`` for this example:
     mappers.map_imperatively(User)
     mappers.configure()
 
+Call ``configure()`` once after all mappings: it checks them, a session
+needs a configured registry.
+
 3. **Declare the client.** The response has no author yet, so the model
-   loader must skip this field and create the article without it.
-   ``orm_recipe()`` makes such rules for ``adaptix`` from the mapping.
+   loader must skip this field. ``orm_recipe()`` makes such rules for
+   ``adaptix`` from the mapping, see `Fields not loaded yet`_.
 
 .. code-block:: python
 
@@ -86,8 +87,8 @@ Install ``adaptix`` and ``requests`` for this example:
         def get_users(self, ids: list[int]) -> list[User]: ...
 
 4. **Declare a session.** Every ``source()`` tells which method returns
-   which models. ``by`` tells how to request related models: here users
-   are requested by ``id`` passing a list of IDs to the ``ids`` argument.
+   which models. ``by`` tells how to request models by a key: here users
+   are requested by ``id``, the list of IDs goes to the ``ids`` argument.
 
 .. code-block:: python
 
@@ -109,43 +110,36 @@ Install ``adaptix`` and ``requests`` for this example:
     articles = session.articles()
     print(articles[0].author.name)  # Alice
 
-The session requests the articles, then authors of all articles in one
+The session requests the articles, then the authors of all articles in one
 request. A direct ``client.get_articles()`` call still works and returns
 articles without authors.
 
 
-Relationships
+Mapping
 ====================================
 
-The condition in ``Relationship`` reads fields of models and decides what is
-set to the field of the relationship.
+Relationships
+------------------------------------
+
+A condition of ``Relationship`` tells which field of the model holds the
+key and which key of the related model it matches:
 
 ===============================  ==========================================  ==============================
-Fields of the model              Condition                                   Field value
+Fields of the model              Condition                                   Value of the relationship
 ===============================  ==========================================  ==============================
-``author_id: int``               ``local.author_id == remote.id``            one object
+``author_id: int``               ``local.author_id == remote.id``            one model
 ``tag_ids: list[int]``           ``remote.id.in_(local.tag_ids)``            list in the order of IDs
-``id: int``                      ``local.id == remote.article_id``           list of all matching objects
-``metadata.author_id: int``      ``local.metadata.author_id == remote.id``   one object
+``id: int``                      ``local.id == remote.article_id``           list of all matching models
 ===============================  ==========================================  ==============================
 
-* A condition is ``local.<path> == remote.<key>`` or
-  ``remote.<key>.in_(local.<path>)``. ``<key>`` is one name without dots,
-  ``<path>`` can be nested. Other forms fail in ``configure()``.
-* The key in ``remote`` needs a source or a select with this key in ``by``.
-* Comparison with the primary key of the related model gives one object,
-  comparison with another key gives a list. ``in_()`` always gives a list.
-* The primary key is ``id`` by default. Set another one in the mapping:
-  ``mappers.map_imperatively(User, primary_key="uid")``. Otherwise
-  ``local.author_id == remote.uid`` gives a list.
-* A ``None`` ID means there is no related object: ``None`` or ``[]``.
-* ``each()`` reads a field of every element of a list, it works only inside
-  ``in_()``: ``remote.id.in_(local.tag_refs.each().id)``.
+* ``==`` with the primary key or a `unique key <Unique keys_>`_ gives one
+  model, ``==`` with another key gives a list. ``in_()`` always gives
+  a list.
+* A ``None`` key means there is no related model: ``None`` or ``[]``.
+* The related model needs a source or a select with the key of ``remote``
+  in ``by``, see `Passing keys`_.
 
-The key in ``properties`` can be a path, such as ``"metadata.author"``: the
-session sets the ``author`` field of ``article.metadata``.
-
-For example, comments of an article with their authors:
+For example, articles with comments, comments with authors:
 
 .. code-block:: python
 
@@ -164,6 +158,7 @@ For example, comments of an article with their authors:
         author: User
         comments: list[Comment]
 
+    mappers = Registry()
     mappers.map_imperatively(
         Article,
         properties={
@@ -177,11 +172,19 @@ For example, comments of an article with their authors:
             "author": Relationship(User, local.author_id == remote.id),
         },
     )
+    mappers.map_imperatively(User)
+    mappers.configure()
+
+    class Client(RequestsClient):
+        ...  # get_articles() and get_users() of the quickstart
+
+        @rest.get("comments")
+        def get_comments(self, article_ids: list[int]) -> list[Comment]: ...
 
     class BlogSession(Session):
-        ...  # sources of articles and users
+        ...  # articles and users of the quickstart
         comments = source(
-            Client.get_comments,  # add this method to the client
+            Client.get_comments,
             model=Comment,
             by={"article_id": "article_ids"},
         )
@@ -190,11 +193,24 @@ Relationships are loaded level by level: authors and comments of all
 articles first, then authors of comments which are not loaded yet. A user
 loaded once is the same object in every model.
 
+Nested fields and lists
+------------------------------------
+
+``local`` may read a nested field, ``remote`` is always one field of the
+related model:
+
+* ``local.metadata.author_id == remote.id`` reads
+  ``article.metadata.author_id``;
+* ``remote.id.in_(local.tag_refs.each().id)`` reads ``id`` of every element
+  of ``article.tag_refs``, ``each()`` works only inside ``in_()``;
+* the key in ``properties`` may be a path too: ``"metadata.author"`` sets
+  the ``author`` field of ``article.metadata``.
+
 Fields not loaded yet
 ------------------------------------
 
-The model is created before its related objects are loaded. Choose how
-its fields of relationships look before that:
+A model is created before its related models are loaded. Choose how its
+fields of relationships look before that:
 
 =====================================================  ==============================================
 Field                                                  What to keep in mind
@@ -204,26 +220,93 @@ Field                                                  What to keep in mind
 ``author: User | None = None``                         ``None`` means both "not loaded" and "no author".
 =====================================================  ==============================================
 
-``orm_recipe(mappers)`` needs ``adaptix`` (``pip install adaptix``). It
-creates models with ``Omitted()`` (``from adaptix import Omitted``) in
-required fields of relationships and skips these fields when data is loaded
-or dumped: send the key field, like ``author_id``, instead. It handles
-direct fields. For a path like ``metadata.author`` give the field a default
-value, such as ``author: User | None = None``, or write your own recipe. Models must allow setting their
-fields, ``frozen=True`` is not supported.
+``orm_recipe(mappers)`` needs ``adaptix`` (``pip install adaptix``):
 
-.. note::
+* it creates models with ``Omitted()`` (``from adaptix import Omitted``) in
+  required fields of relationships;
+* it skips these fields when data is loaded or dumped: send the key field,
+  like ``author_id``, instead;
+* it handles direct fields only. For a path like ``metadata.author`` give
+  the field a default value, such as ``author: User | None = None``, or
+  write your own recipe.
 
-    ``descanso.orm.field`` used below in ``path=field.results`` is a path
-    inside a response. It is not ``dataclasses.field``, import one of them
-    under another name if you need both in one module.
+Models must allow setting their fields, ``frozen=True`` is not supported.
 
+Primary key
+------------------------------------
+
+A model is identified by its primary key: two responses with user 42 give
+one object. The primary key is ``id`` by default, set another one in the
+mapping:
+
+.. code-block:: python
+
+    mappers.map_imperatively(User, primary_key="uid")
+
+Unique keys
+------------------------------------
+
+Other fields finding one model are declared in ``unique_keys``. A string is
+one field, a tuple of names is a composite key. In this separate example an
+email is unique in the whole system and a username only inside a tenant:
+
+.. code-block:: python
+
+    @dataclass
+    class User:
+        id: int
+        email: str
+        tenant_id: int
+        username: str
+
+    @dataclass
+    class Post:
+        id: int
+        tenant_id: int
+        author_name: str
+        editor_email: str
+        author: User
+        editor: User
+
+    mappers = Registry()
+    mappers.map_imperatively(
+        User,
+        unique_keys=("email", ("tenant_id", "username")),
+    )
+    mappers.map_imperatively(
+        Post,
+        properties={
+            "author": Relationship(
+                User,
+                local["tenant_id", "author_name"]
+                == remote["tenant_id", "username"],
+            ),
+            "editor": Relationship(User, local.editor_email == remote.email),
+        },
+    )
+    mappers.configure()
+
+* ``author`` and ``editor`` are single models. ``local.author_name ==
+  remote.username`` would give a list: a username alone is not unique.
+* ``local["a", "b"]`` and ``remote["a", "b"]`` are fields of a composite
+  key, compared by position. Write them right after ``local`` or
+  ``remote``, fields of ``remote`` in the order of ``unique_keys``.
+* A value of a composite key is a tuple, such as ``(7, "alex")``. For
+  a list of pairs write ``remote["tenant_id", "username"].in_(local.pairs)``.
+* If a part of the local key is ``None``, there is no related model.
+
+Sources load models by unique keys like by the primary key, see
+`Composite keys in by`_. A model loaded by any key is found by all its
+keys, see `Cache`_.
 
 Sources
 ====================================
 
+Declaring a source
+------------------------------------
+
 ``source(method, model=..., ...)`` declares a method of a client class as
-a source of models.
+a source of models:
 
 ================  ================================================================
 Parameter         Meaning
@@ -235,13 +318,11 @@ Parameter         Meaning
 ``by``            Keys of the model and arguments receiving their values, see
                   `Passing keys`_. Without it the source is only called directly.
 ``pagination``    How to request pages, see `Pagination`_.
-``build_kwargs``  Function building arguments of the method, see
-                  `Building arguments`_.
 ================  ================================================================
 
-A source keeps the shape of the response. For example, for a page with
-metadata (the examples below use this ``client`` and ``session`` instead
-of the ones from the quickstart):
+A source keeps the shape of the response. For example, a page of articles
+with the number of all articles (``Article`` and ``User`` are the models of
+`Relationships`_):
 
 .. code-block:: python
 
@@ -276,13 +357,19 @@ of the ones from the quickstart):
     client = Client("https://example.com/api/", HttpSession())
     session = BlogSession(mappers, clients={Client: client})
 
+.. note::
+
+    ``descanso.orm.field`` is a path inside a response. It is not
+    ``dataclasses.field``: import one of them under another name if you
+    need both in one module.
 
 Passing keys
-====================================
+------------------------------------
 
 ``by`` maps a key of the model to the argument receiving its values. The
-session uses it to load related models, in ``session.get()`` and in
-`Selects`_. Only unique keys of models not loaded yet are requested.
+session uses it to load related models, in ``session.get()`` and in steps
+of `Selects`_. Known models and complete collections are not requested
+again, repeated keys are sent once.
 
 ========================  ===========================================================
 Value in ``by``           Calls for keys 10, 20 and 30
@@ -294,6 +381,12 @@ Value in ``by``           Calls for keys 10, 20 and 30
 
 A string is the same as ``batch()`` without ``size``: all keys in one list.
 Use ``size`` if the API limits the number of IDs in a request.
+
+A dict for ``by`` declared apart from the call is annotated as
+``dict[Key, str | KeyArgument]`` (both from ``descanso.orm``).
+
+Several keys
+------------------------------------
 
 One method can load models by several keys:
 
@@ -307,10 +400,14 @@ One method can load models by several keys:
         "username": single("username"),
     }
 
-With ``single()`` a method returning a page of comments of one article
-works too (this and the previous ``comments`` source are alternatives: one
-session has one source per key). The session reads all pages for every article and gives an
-empty list to an article without comments:
+One key with pages
+------------------------------------
+
+A method may return a page of comments of one article. Declare it with
+``single()`` and ``pagination``: the session reads all pages for every
+article and gives an empty list to an article without comments. This
+source replaces the ``comments`` source of `Relationships`_: a session has
+one source per key.
 
 .. code-block:: python
 
@@ -319,7 +416,7 @@ empty list to an article without comments:
         results: list[Comment]
         count: int
 
-    class CommentClient(RequestsClient):
+    class ArticleCommentClient(RequestsClient):
         @rest.get("articles/{article_id}/comments")
         def get_comments(
             self,
@@ -329,58 +426,57 @@ empty list to an article without comments:
         ) -> CommentPage: ...
 
     class BlogSession(Session):
-        ...
+        ...  # sources of Declaring a source
         comments = source(
-            CommentClient.get_comments,
+            ArticleCommentClient.get_comments,
             model=Comment,
             path=field.results,
             by={"article_id": single("article_id")},
             pagination=OffsetPagination(limit=50, total=field.count),
         )
 
+Composite keys in by
+------------------------------------
 
-Calls
-====================================
-
-=====================================  ====================  ==========================================
-Call                                   Result                Relationships are loaded
-=====================================  ====================  ==========================================
-``session.articles(...)``              type of the method    for the requested page
-``session.articles.one(...)``          ``Article``           for the only model of all pages
-``session.articles.all(...)``          ``list[Article]``     for models of all pages at once
-``session.articles.iterate(...)``      iterator of models    for every page before its models
-``session.articles.pages(...)``        iterator of pages     for every page before it is returned
-``session.get(User, 42)``              ``User | None``       for a model not found in the cache
-``session.populate(models)``           models                for models got without the session
-=====================================  ====================  ==========================================
+A composite key in ``by`` is the tuple of names of `Unique keys`_, the
+method gets tuples. For the users of that example, with pairs sent in
+a JSON body:
 
 .. code-block:: python
 
-    page = session.articles(category="python", offset=50, limit=25)
-    print(page.count, page.results[0].author.name)
+    from descanso.orm import batch
+    from descanso.transformers.request import Body
 
-    articles = session.articles.all(category="python")  # all pages
-    for article in session.articles.iterate(category="python"):
-        print(article.title)  # the next page is requested when needed
+    retort = Retort(recipe=orm_recipe(mappers))
+    rest = RestBuilder(
+        request_body_dumper=retort, response_body_loader=retort,
+    )
 
-    user = session.get(User, 42)  # by the source with `by` on `id`
+    class UserClient(RequestsClient):
+        @rest.get("users")
+        def get_users_by_email(self, emails: list[str]) -> list[User]: ...
 
-    existing = client.get_articles(category="python")
-    articles = session.populate(existing.results)
+        @rest.post("users/search", Body("accounts"))
+        def get_users_by_account(
+            self, accounts: list[tuple[int, str]],
+        ) -> list[User]: ...
 
-* A call keeps the arguments and the result type of the method. It
-  requests one page: parameters of the first page come from ``pagination``,
-  parameters you pass win. ``all()``, ``iterate()`` and ``pages()`` start
-  from the same page, so ``all(offset=100, limit=20)`` skips the first 100
-  items and reads pages of 20.
-* ``one()`` fails with ``OneResultError`` if there is not exactly one model.
-* ``get()`` returns ``None`` if the source has no such model.
-* ``populate()`` and other calls return the models to use: a model loaded
-  earlier is returned instead of a new copy with the same primary key.
+    class UserSession(Session):
+        by_email = source(
+            UserClient.get_users_by_email, model=User, by={"email": "emails"},
+        )
+        by_account = source(
+            UserClient.get_users_by_account,
+            model=User,
+            by={("tenant_id", "username"): batch("accounts")},
+        )
 
+``get_users_by_account`` gets ``accounts=[(7, "alex"), (8, "alex")]``, the
+server gets ``[[7, "alex"], [8, "alex"]]``. A returned model counts as found
+only if its own key matches the requested one.
 
 Pagination
-====================================
+------------------------------------
 
 ``pagination`` tells how to request pages. ``all()``, ``iterate()`` and
 ``pages()`` read all pages. To load related models the session reads all
@@ -400,6 +496,9 @@ Both have options for other names of arguments:
 ``OffsetPagination(limit=50, total=field.count, offset_param="skip",
 limit_param="take")`` and ``CursorPagination(field.next, param="after")``.
 
+A page requested again with the same arguments fails with
+``RepeatedPageError``, so a broken pagination does not loop forever.
+
 Your own pagination
 ------------------------------------
 
@@ -408,9 +507,8 @@ For other schemes write a class with two methods:
 * ``first_params()`` returns parameters of the first page.
 * ``next_params(response, params, received)`` returns parameters of the next
   page or ``None`` after the last one. It gets the response of the page,
-  all arguments of its request (filters and page parameters, before
-  `Building arguments`_) and the number of received items: models of
-  a source or keys of a select.
+  all arguments of its call (filters and page parameters) and the number
+  of received items: models of a source or keys of a select.
 
 Returned parameters replace the ones of the previous request, other
 arguments stay the same. For example, pages numbered from 1 while a page is
@@ -447,37 +545,29 @@ full:
             self, name: str, page: int = 1, size: int = 20,
         ) -> list[User]: ...
 
-    class UserSession(Session):
+    class UserSearchSession(Session):
         users = source(
             SearchClient.search_users,
             model=User,
             pagination=PageNumbers(size=20),
         )
 
-    search_client = SearchClient("https://example.com/api/", HttpSession())
-    user_session = UserSession(mappers, clients={SearchClient: search_client})
-    users = user_session.users.all(name="a")
+``users.all(name="a")`` calls ``search_users(name="a", page=1, size=20)``,
+then pages 2, 3 and so on until a page has fewer than 20 users.
 
-The session stops with ``RepeatedPageError`` if the same arguments are
-requested again, before ``build_kwargs`` or, for plain values, lists and
-dicts, after it. This catches broken pagination in most cases, but not
-always: for example, if ``build_kwargs`` drops ``page`` and passes an
-object, the server may return the first page forever. Pass all page
-parameters to the method.
+Filters in one object
+------------------------------------
 
-
-Building arguments
-====================================
-
-Sometimes the method takes filters and page parameters in another form,
-for example in one object of a JSON-RPC call. ``build_kwargs`` is
-a function building keyword arguments of the method:
+A method gets filters and page parameters as arguments. If the API wants
+them in one object, for example ``params`` of a JSON-RPC call, declare
+``**params``: Python collects the arguments into one dict, and
+``JsonRPCBuilder`` sends it as ``params``:
 
 .. code-block:: python
 
     from descanso import JsonRPCBuilder
 
-    retort = Retort(recipe=orm_recipe(mappers))  # as in the quickstart
+    retort = Retort(recipe=orm_recipe(mappers))
     rpc = JsonRPCBuilder(url="rpc", response_body_loader=retort)
 
     @dataclass
@@ -487,7 +577,7 @@ a function building keyword arguments of the method:
 
     class Directory(RequestsClient):
         @rpc("users.search")
-        def search(self, body: dict[str, object]) -> UserPage: ...
+        def search(self, **params: object) -> UserPage: ...
 
     class DirectorySession(Session):
         users = source(
@@ -496,25 +586,142 @@ a function building keyword arguments of the method:
             path=field.results,
             by={"id": "ids"},
             pagination=OffsetPagination(limit=50, total=field.count),
-            build_kwargs=lambda ids, **page: {"body": {"ids": ids, **page}},
         )
 
-Now the source takes the arguments of the function:
 ``session.users(ids=[10, 20])`` calls
-``search(body={"ids": [10, 20], "offset": 0, "limit": 50})``. Page
-parameters come through ``**page``, ``by`` names arguments of the
-function. To load authors of articles the session calls the same function
-with ``ids`` of authors.
+``search(ids=[10, 20], offset=0, limit=50)``, the server gets
+``{"ids": [10, 20], "offset": 0, "limit": 50}``. Related users are loaded
+the same way.
 
-* Arguments named like parameters of the method are passed to it
-  directly, the function returns the other ones.
-* A function without ``**page`` gets only the arguments it names. With
-  ``**page`` it gets all other arguments, so a typo like ``ofset=5`` goes to
-  the function too: check names there if you need it.
-* An argument nobody takes, a returned argument the method does not have
-  or one also passed directly fail before the request.
-* Pagination gets arguments before the function, so ``OffsetPagination``
-  sees ``offset`` even inside ``body``.
+``by`` may name any argument of such a method, so a typo is sent to the
+server. To check names and types with mypy, annotate the arguments with
+a ``TypedDict``: ``**params: Unpack[SearchParams]``.
+
+Other clients
+------------------------------------
+
+JSON-RPC methods work like REST methods. A method of any class can be
+a source too, for example of a database. It returns models created as you
+like:
+
+.. code-block:: python
+
+    class CommentsRepository:
+        def get_comments(self, article_ids: list[int]) -> list[Comment]:
+            rows = ...  # read rows
+            return retort.load(rows, list[Comment])
+
+    class BlogSession(Session):
+        ...  # sources of Declaring a source
+        comments = source(
+            CommentsRepository.get_comments,
+            model=Comment,
+            by={"article_id": "article_ids"},
+        )
+
+    session = BlogSession(
+        mappers,
+        clients={Client: client, CommentsRepository: CommentsRepository()},
+    )
+
+A session finds the client of a source by the class containing its method.
+One operation can use sources of different clients.
+
+
+Calling the session
+====================================
+
+=====================================  ====================  ==========================================
+Call                                   Result                Relationships are loaded
+=====================================  ====================  ==========================================
+``session.articles(...)``              type of the method    for the requested page
+``session.articles.one(...)``          ``Article``           for the only model of all pages
+``session.articles.all(...)``          ``list[Article]``     for models of all pages at once
+``session.articles.iterate(...)``      iterator of models    for every page before it is read
+``session.articles.pages(...)``        iterator of pages     for every page before it is returned
+``session.get(User, 42)``              ``User | None``       for a model not found in the cache
+``session.populate(models)``           models                for models got without the session
+=====================================  ====================  ==========================================
+
+.. code-block:: python
+
+    page = session.articles(category="python", offset=50, limit=25)
+    print(page.count, page.results[0].author.name)
+
+    articles = session.articles.all(category="python")  # all pages
+    for article in session.articles.iterate(category="python"):
+        print(article.title)  # the next page is requested when needed
+
+    user = session.get(User, 42)  # by the source with `by` on `id`
+
+    existing = client.get_articles(category="python")
+    articles = session.populate(existing.results)
+
+* A call keeps the arguments and the result type of the method. It
+  requests one page: parameters of the first page come from ``pagination``,
+  parameters you pass win. ``all()``, ``iterate()`` and ``pages()`` start
+  from the same page, so ``all(offset=100, limit=20)`` skips the first 100
+  items and reads pages of 20.
+* ``one()`` fails with ``OneResultError`` if there is not exactly one model.
+* Use the returned models: new models get their relationships in place,
+  but a model loaded earlier is returned instead of a new copy with the
+  same primary key. This is true for ``populate()`` too.
+
+get() by a unique key
+------------------------------------
+
+``get()`` finds a model by its primary key, ``by`` names a `unique key
+<Unique keys_>`_ instead. Fields of a composite key are in the order of
+``unique_keys``:
+
+.. code-block:: python
+
+    user = session.get(User, "alex@example.org", by="email")
+    user = session.get(User, (7, "alex"), by=("tenant_id", "username"))
+
+A key which is neither primary nor unique fails with ``NotUniqueKeyError``.
+``get()`` returns ``None`` if there is no such model. After ``get()`` by
+a unique key the session remembers the missing model: the next ``get()``
+returns ``None`` without a request, and a relationship with this key fails
+with ``MissingRelatedError``. This lasts until a model with the key is
+loaded or the cache is cleared.
+
+
+Cache
+====================================
+
+A session keeps loaded models in ``session.identity_map``:
+
+* **Models.** A known model is not requested again. A model loaded by any
+  of its keys is found by all of them: after loading user 10 by ``id`` the
+  session finds it by its email or pair without requests, in
+  relationships, ``get()`` and steps of selects.
+* **Collections.** Complete collections loaded for relationships, such as
+  all comments of an article, are kept too, so the next load of the
+  relationship sends no request, even for an empty collection.
+* **Missing models** found by ``get()`` with a unique key, see
+  `get() by a unique key`_.
+
+Calls of sources and selects made by you always send requests. They never
+mark a collection as complete: your filter may skip some items.
+
+Values of unique keys must not repeat. If two models with different primary
+keys have the same unique key, in one response or with a model of the
+cache, the operation fails with ``UniqueKeyConflictError`` and changes
+nothing.
+
+The cache does not compare arguments of methods. If data may change, for
+example after a write or when permissions of the client change, clear the
+cache or create a new session:
+
+.. code-block:: python
+
+    session.identity_map.clear()
+
+Different sessions never share models, even with the same clients. Use one
+session per unit of work, such as a web request. The configured mappers can
+be shared. Share clients only if their authentication and other state are
+safe to reuse.
 
 
 Selects
@@ -526,7 +733,7 @@ them with another source. Selects can be chained.
 
 .. code-block:: python
 
-    from descanso.orm import select
+    from descanso.orm import OffsetPagination, batch, field, select, single, source
 
     @dataclass
     class CommentSearch:
@@ -558,7 +765,7 @@ them with another source. Selects can be chained.
             by={"id": batch("ids", size=100)},
         )
 
-To load ``Article.comments`` the session finds the step loading comments
+To load ``Article.comments`` of `Relationships`_ the session finds the step loading comments
 by ``article_id``: the select. Then it passes found IDs to the step
 loading comments by ``id``: the source. Comments in the cache are not
 requested.
@@ -591,8 +798,8 @@ found comment belongs to which article. It uses the first possible way:
 
 If none works, ``GroupingError`` is raised. With 1 or 2 the session does
 not read ``Comment.article_id``, so the model may have no such field. The
-condition ``local.id == remote.article_id`` is still needed: here
-``article_id`` is just the name of the key in ``by``.
+relationship still uses ``local.id == remote.article_id``: it names the key
+``article_id`` which the select has in ``by``.
 
 Several steps
 ------------------------------------
@@ -637,10 +844,10 @@ If a search returns external IDs, add a select resolving them:
         )
 
 The order of comments is the order of the first search, even if other
-steps return keys in another order. Keys found by a step for a key are
-cached until ``identity_map.clear()``, so the same external IDs are not
-resolved twice. Results of steps with ``build_kwargs`` are not reused by
-other calls: the function may depend on data the session cannot compare.
+steps return keys in another order. Within one operation keys found by
+a step are reused, so the same external IDs are not resolved twice. The
+next operation resolves them again, comments already in the cache are not
+requested.
 
 Calling a select
 ------------------------------------
@@ -667,29 +874,7 @@ Call                                     Result
     comments = search_session.search_comments.all(article_ids=[1])
 
 A select without ``by`` can be called but is never used to load
-relationships. Explicit calls do not mark the comments of an article as
-complete: your filter may skip some of them.
-
-
-Session and cache
-====================================
-
-A session keeps loaded models in ``session.identity_map``. Known models are
-not requested again. Clear the cache to get fresh data:
-
-.. code-block:: python
-
-    session.identity_map.clear()
-
-Different sessions never share models, even with the same clients.
-Use one session per unit of work, such as a web request. The configured
-mappers can be shared. Share clients only if their authentication and other
-state are safe to reuse.
-
-The session checks its sources and selects when it is created: every one
-needs one registered client with its method, every relationship of their
-models needs a source or a select with ``by``, every select needs a next
-step. Errors are raised before the first request.
+relationships.
 
 
 Async
@@ -725,40 +910,165 @@ declare them again instead of reusing the ones of a sync client:
             async for article in session.articles.iterate():
                 print(article.author.name)
 
-Await calls, ``one()``, ``all()``, ``keys()``, ``get()`` and ``populate()``.
-Use ``async for`` with ``iterate()`` and ``pages()``. Sync methods of other
-clients, such as a repository of a local database, work in
-``AsyncSession`` too.
+* Await calls, ``one()``, ``all()``, ``keys()``, ``get()`` and
+  ``populate()``. Use ``async for`` with ``iterate()`` and ``pages()``.
+* Sync methods of other clients, such as a repository of a local database,
+  work in ``AsyncSession`` too.
+* Every call of a method runs as a separate ``asyncio`` task: cancelling
+  the operation reaches it even if the client catches ``CancelledError``,
+  and context variables set by the client inside the call are not visible
+  after it.
 
-Other clients
+
+Concurrent calls
 ====================================
 
-JSON-RPC methods work like REST methods. A method of any class can be
-a source too, for example of a database. It returns models created as you
-like:
+By default a session calls methods one by one. Pass ``executor`` to run
+independent calls at the same time. This example uses ``Client`` and
+``BlogSession`` of `Declaring a source`_:
 
 .. code-block:: python
 
-    class CommentsRepository:
-        def get_comments(self, article_ids: list[int]) -> list[Comment]:
-            rows = ...  # read rows
-            return retort.load(rows, list[Comment])
+    from concurrent.futures import ThreadPoolExecutor
 
-    class BlogSession(Session):
-        ...
-        comments = source(
-            CommentsRepository.get_comments,
-            model=Comment,
-            by={"article_id": "article_ids"},
+    with ThreadPoolExecutor(max_workers=4) as executor:
+        session = BlogSession(
+            mappers,
+            clients={Client: client},
+            executor=executor,
         )
+        articles = session.articles.all(category="python")
 
-    session = BlogSession(
-        mappers,
-        clients={Client: client, CommentsRepository: CommentsRepository()},
-    )
+* Your clients, repositories and middleware are called from other threads,
+  so they must be thread-safe.
+* The session itself is not thread-safe: call one session from one thread.
+* Do not call a session from a task of its own pool: the task waits for
+  places of the pool and may stop it.
+* A session never closes an executor: close the pool yourself, for example
+  with ``with`` as above.
 
-A session finds the client of a source by the class containing its method.
-One operation can use sources of different clients.
+AsyncioExecutor
+------------------------------------
+
+For ``AsyncSession`` use ``AsyncioExecutor``. One executor can be shared by
+several sessions of one event loop, calls of all of them wait for its free
+places:
+
+.. code-block:: python
+
+    import asyncio
+    import httpx
+    from descanso.orm import AsyncioExecutor
+
+    async def main() -> None:
+        async with httpx.AsyncClient() as http:
+            client = AsyncClient("https://example.com/api/", http)
+            executor = AsyncioExecutor(max_workers=4)
+            clients = {AsyncClient: client}
+            first = AsyncBlogSession(mappers, clients, executor=executor)
+            second = AsyncBlogSession(mappers, clients, executor=executor)
+
+            # at most 4 calls of both sessions run at once
+            first_articles, second_articles = await asyncio.gather(
+                first.articles(),
+                second.articles(),
+            )
+
+    asyncio.run(main())
+
+* Create it inside the event loop, for example in ``main()``, and do not
+  reuse it in another loop. It needs no closing.
+* Calls above the limit wait in the event loop.
+* Sync methods of other clients take places of the limit too. They run in
+  the event loop thread and block it while they work.
+
+What runs at the same time
+------------------------------------
+
+``max_workers`` limits calls of client methods running at once:
+
+* one call is one request of one page, with its middleware and retries;
+* all requests of the session count: sources, selects, ``get()``,
+  ``populate()`` and related models. Calls of clients made without the
+  session do not;
+* waiting for other calls takes no place, so loading works even with
+  ``max_workers=1``.
+
+Within one operation, such as ``session.articles.all()``:
+
+* **Batches of keys** of one step run at the same time. For 250 unknown
+  users and ``batch("ids", size=100)`` there are three requests of 100,
+  100 and 50 IDs. With ``max_workers=2`` two of them start at once, the
+  third one starts when any of them finishes. Pages of every batch are read
+  one after another.
+* **Different related models** of one level, such as authors and comments
+  of articles, are loaded at the same time. Several keys of one model, such
+  as ``User.id`` and ``User.email``, are loaded one after another: users
+  found by the first one are not requested again.
+* **Steps of a select chain** wait for all batches of the previous step,
+  other related models are loaded meanwhile.
+* ``iterate()`` and ``pages()`` request the next page only when you ask
+  for it.
+
+Results are applied in the same order as without an executor: the order of
+models, repeats and the choice of the first copy of a model do not depend
+on which call finishes first.
+
+Failures and cancellation
+------------------------------------
+
+If a call fails or the operation is cancelled, the session stops sending
+new calls and cancels calls which have not started. Then the original error
+or ``CancelledError`` is raised:
+
+* a call already running in ``ThreadPoolExecutor`` cannot be stopped, the
+  session waits for it;
+* in ``AsyncSession`` running calls are cancelled too and the session waits
+  until they finish, even if it is cancelled again: a client hanging in its
+  cleanup keeps the operation waiting.
+
+A failed operation stores nothing in the cache, other operations using the
+same executor keep working.
+
+Your own executor
+------------------------------------
+
+An executor needs one method, ``submit(fn)``. It gets a function without
+arguments calling a method of a client and returns a future of its result
+at once, before the call finishes. The session waits for these futures and
+cancels them, so they must be real futures:
+
+* for ``Session`` it returns ``concurrent.futures.Future``, ``fn()`` is
+  usually called in another thread;
+* for ``AsyncSession`` ``fn()`` returns a coroutine, ``submit`` returns an
+  ``asyncio.Future`` of its result.
+
+For example, a sync executor logging calls and an async one without
+a limit:
+
+.. code-block:: python
+
+    import asyncio
+    from concurrent.futures import ThreadPoolExecutor
+
+    class LoggingExecutor:
+        def __init__(self, pool: ThreadPoolExecutor) -> None:
+            self.pool = pool
+
+        def submit(self, fn):
+            print("call", fn)
+            return self.pool.submit(fn)
+
+    class UnlimitedExecutor:
+        def submit(self, fn):
+            return asyncio.ensure_future(fn())
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        session = BlogSession(
+            mappers,
+            clients={Client: client},
+            executor=LoggingExecutor(pool),
+        )
 
 
 Middleware and retries
@@ -769,45 +1079,125 @@ A session calls methods as usual, so middleware of a method, such as
 
 * the request of the called source is retried by its own middleware;
 * related models are requested by their sources with their own middleware;
-* if loading of related models fails, the call fails without sending its
-  first request again. Call it again to retry everything.
+* if loading of related models fails, the call fails: its own request is
+  not sent again. Call it again to repeat all requests.
 
 
 Errors and limits
 ====================================
 
-* **Failures.** If a request or a check fails before relationships are set,
-  the cache and the models are not changed. Cached models are not updated
-  by new responses.
+Limits
+------------------------------------
+
+* **Failures.** A failed operation changes neither the cache nor the models
+  passed to it, see also lazy calls below. Cached models are not updated by
+  new responses.
 * **Lazy calls.** ``iterate()`` and ``pages()`` store models of every page
   they return. An error of the next page does not undo them.
+* **One session, several operations.** Concurrent operations of one async
+  session may request the same models twice. Which copy is kept depends on
+  which operation finishes first. Sharing an executor between sessions is
+  safe.
 * **Cycles** of relationships are not supported.
-* **Paths.** ``each()`` is allowed in ``keys`` and ``group_by`` of selects
-  and inside ``in_()``. Some names are reserved, such fields cannot be read
-  by a path: ``each`` and ``_steps`` in ``field``; ``each``, ``in_`` and
-  ``_ref`` in ``local`` and ``remote``; names starting with ``__``.
+* **Reserved names.** Fields with these names cannot be read by a path:
+  ``each`` and ``_steps`` in ``field``; ``each``, ``in_`` and ``_ref`` in
+  ``local`` and ``remote``; names starting with ``__``.
 
-Errors you may meet. ``ConfigurationError`` subclasses are raised by
-``configure()``, by declarations and when a session is created,
-``DataError`` subclasses report unexpected data.
+Configuration errors
+------------------------------------
 
-=========================  ===============================================  ==============================================
-Error                      When                                             What to do
-=========================  ===============================================  ==============================================
-``NotConfiguredError``     a session is created before ``configure()``      call ``mappers.configure()``
-``ConditionError``         a condition has another form                     use ``local.x == remote.y`` or ``in_()``
-``MissingSourceError``     no source or select loads a related model        add ``by`` with its key
-``ClientNotFoundError``    no single registered client has the method       pass the client in ``clients``
-``UnknownArgumentError``   ``by`` or ``build_kwargs`` names a wrong         fix the name
-                           argument
-``DuplicateSourceError``   two declarations load a model by one key         keep one of them
-``MissingStepError``       a select has no next step                        add ``by`` for its ``resolve_by`` key
-``StepCycleError``         selects resolve keys in a cycle                  fix ``resolve_by``
-``PrimaryKeySourceError``  ``get()`` without a source by the primary key    add ``by`` for the primary key
-``AsyncMethodError``       an async method in ``Session``                   use ``AsyncSession``
-``MissingRelatedError``    a referenced object is not returned              check the data or the source
-``GroupingError``          found keys cannot be matched with values         use ``single()`` or ``group_by``
-``EmptyPageError``         a page is empty before ``total`` items           check ``total`` and the server
-``RepeatedPageError``      the same page is requested again                 check your pagination
-``OneResultError``         ``one()`` found another number of models         use ``all()``
-=========================  ===============================================  ==============================================
+Subclasses of ``ConfigurationError`` report mistakes of declarations. Most
+of them are raised by ``configure()``, by declarations, by
+``AsyncioExecutor`` and when a session is created, before the first
+request. ``KeySourceError`` and ``NotUniqueKeyError`` are raised by
+``get()`` with a key the session cannot find models by. The session checks that every source and select has one
+registered client, every relationship has a source and every select has
+a next step.
+
+.. list-table::
+    :header-rows: 1
+    :widths: 30 70
+
+    * - Error
+      - When
+    * - ``NotConfiguredError``
+      - A session is created before ``mappers.configure()``.
+    * - ``ConditionError``
+      - A condition is not ``local.x == remote.y`` or
+        ``remote.y.in_(local.x)``, or fields of a composite key are wrong.
+    * - ``NestedTargetKeyError``
+      - ``remote`` has a path like ``remote.meta.id``: use one name.
+    * - ``CompositePathError``
+      - ``local.x["a", "b"]`` or ``local["a", "b"].x``: write
+        ``local["a", "b"]`` right after the side.
+    * - ``RelationshipCycleError``
+      - Relationships form a cycle.
+    * - ``KeyDeclarationError``
+      - A wrong key in ``unique_keys``, ``by`` or ``resolve_by``: a composite
+        key needs two or more different fields, one set of fields is declared
+        unique once, ``unique_keys`` is a list and not a string.
+    * - ``MissingSourceError``
+      - No source or select has ``by`` with the key of a related model.
+    * - ``ClientNotFoundError``
+      - Not exactly one registered client has the method: pass it in
+        ``clients``.
+    * - ``UnknownArgumentError``
+      - ``by`` names an argument the method does not have.
+    * - ``DuplicateSourceError``
+      - Two declarations load a model by one key: keep one of them.
+    * - ``MissingStepError``
+      - A select has no next step: add ``by`` for its ``resolve_by`` key.
+    * - ``StepCycleError``
+      - Selects resolve keys in a cycle.
+    * - ``NonPositiveLimitError``
+      - A batch size, a page limit or ``max_workers`` is not above zero.
+    * - ``KeySourceError``
+      - ``get()`` by a key without a source with this key in ``by``.
+    * - ``NotUniqueKeyError``
+      - ``get(by=...)`` with a key which is neither primary nor unique.
+
+Errors of declarations which are also ``TypeError``:
+
+.. list-table::
+    :header-rows: 1
+    :widths: 30 70
+
+    * - Error
+      - When
+    * - ``UnmappedTypeError``
+      - A model of a source or of ``populate()`` is not mapped.
+    * - ``AsyncMethodError``
+      - An async method is used in ``Session``: use ``AsyncSession``.
+
+Data errors
+------------------------------------
+
+Subclasses of ``DataError`` report unexpected data of responses or models.
+
+.. list-table::
+    :header-rows: 1
+    :widths: 30 70
+
+    * - Error
+      - When
+    * - ``MissingRelatedError``
+      - A related model referenced by a key is not returned by its source.
+    * - ``MissingFieldError``
+      - A model has no value of its primary key or of a key field.
+    * - ``ResponsePathError``
+      - ``path`` or a path of pagination is missing in a response.
+    * - ``UnexpectedValueError``
+      - ``path``, ``keys`` or ``group_by`` leads to a value of another type.
+    * - ``GroupingError``
+      - Found keys cannot be matched with searched values: use ``single()``
+        or ``group_by``, see `Which comment belongs to which article`_.
+    * - ``KeyValueError``
+      - A value of a composite key has another size or an unhashable item.
+    * - ``UniqueKeyConflictError``
+      - Models with different primary keys have one value of a unique key.
+    * - ``OneResultError``
+      - ``one()`` found not exactly one model.
+    * - ``EmptyPageError``
+      - A page is empty before ``total`` items are received.
+    * - ``RepeatedPageError``
+      - The same page is requested again.

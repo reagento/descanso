@@ -79,16 +79,17 @@ def make_retort() -> Retort:
     return Retort(recipe=orm_recipe(mappers))
 
 
-ROW = {
-    "id": 1,
-    "created": "2020-01-02T03:04:05",
-    "author_id": 2,
-    "tag_ids": [],
-}
+def article_row() -> dict[str, object]:
+    return {
+        "id": 1,
+        "created": "2020-01-02T03:04:05",
+        "author_id": 2,
+        "tag_ids": [],
+    }
 
 
 def test_load():
-    article = make_retort().load(ROW, Article)
+    article = make_retort().load(article_row(), Article)
 
     assert article.created == datetime(2020, 1, 2, 3, 4, 5)  # noqa: DTZ001
     assert (article.author_id, article.tag_ids) == (2, [])
@@ -99,7 +100,7 @@ def test_load():
 
 
 def test_relationships_in_data_are_skipped():
-    row = {**ROW, "author": {"id": 3}, "tags": [{"id": 4}]}
+    row = {**article_row(), "author": {"id": 3}, "tags": [{"id": 4}]}
 
     article = make_retort().load(row, Article)
 
@@ -109,7 +110,7 @@ def test_relationships_in_data_are_skipped():
 
 def test_relationships_are_not_dumped():
     retort = make_retort()
-    article = retort.load(ROW, Article)
+    article = retort.load(article_row(), Article)
     article.author = User(2)
 
     dumped = retort.dump(article)
@@ -130,7 +131,7 @@ def test_constructor_annotations():
 
 
 def test_forward_references():
-    row = {**ROW, "details": [{"name": "a"}]}
+    row = {**article_row(), "details": [{"name": "a"}]}
 
     assert make_retort().load(row, Article).details == [Detail("a")]
 

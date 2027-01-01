@@ -1,14 +1,24 @@
 """Registry configuration and validation of relationship conditions."""
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 
 import pytest
 
+from descanso.orm import Key
 from descanso.orm.core.declare.mapping import Relationship
-from descanso.orm.core.declare.paths import JoinCondition, local, remote
+from descanso.orm.core.declare.paths import (
+    JoinCondition,
+    RelationPath,
+    local,
+    remote,
+)
 from descanso.orm.core.declare.registry import Registry
 from descanso.orm.core.errors import (
+    CompositePathError,
     ConditionError,
+    KeyDeclarationError,
+    KeyValueError,
     NestedTargetKeyError,
     NotConfiguredError,
     RelationshipCycleError,
@@ -119,3 +129,94 @@ def test_not_configured():
 
     with pytest.raises(NotConfiguredError):
         mappers.mapper_for(Leaf)
+
+
+@pytest.mark.parametrize(
+    "keys",
+    [
+        [("code",)],
+        [("code", "code")],
+        "code",
+        [("code", "group"), ("group", "code")],
+    ],
+    ids=[
+        "one field", "repeated field", "string instead of keys",
+        "two orders",
+    ],
+)
+def test_wrong_unique_keys(keys: Sequence[Key]):
+    with pytest.raises(KeyDeclarationError):
+        Registry().map_imperatively(Leaf, unique_keys=keys)
+
+
+def configure_composite(condition: JoinCondition) -> Registry:
+    mappers = Registry()
+    mappers.map_imperatively(
+        Node,
+        properties={"parent": Relationship(Leaf, condition)},
+    )
+    mappers.map_imperatively(Leaf, unique_keys=[("group", "code")])
+    mappers.configure()
+    return mappers
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        local["a", "b"] == remote["code", "group"],
+        local["a", "b", "c"] == remote["group", "code"],
+        remote["group", "code"].in_(local["a", "b"]),
+        local["a", "a"] == remote["group", "code"],
+        local.a == remote["code", "code"],
+        local["a"] == remote["code"],
+    ],
+    ids=[
+        "order", "size", "composite in_", "repeated local",
+        "repeated remote", "one field",
+    ],
+)
+def test_wrong_composite_condition(condition: JoinCondition):
+    with pytest.raises(ConditionError):
+        configure_composite(condition)
+
+
+@pytest.mark.parametrize(
+    "condition",
+    [
+        local["a", "b"] == remote["group", "code"],
+        local.pair == remote["group", "code"],
+        remote["group", "code"].in_(local.pairs),
+        local["a", "b"] == remote["code", "other"],
+    ],
+    ids=["composite", "tuple field", "in_", "not unique"],
+)
+def test_composite_condition(condition: JoinCondition):
+    configure_composite(condition)
+
+
+@pytest.mark.parametrize(
+    "side",
+    [local, remote],
+    ids=["local", "remote"],
+)
+def test_composite_key_not_at_root(side: RelationPath):
+    with pytest.raises(CompositePathError):
+        _ = side.node["a", "b"]
+    with pytest.raises(CompositePathError):
+        _ = side["a", "b"].node
+
+
+@dataclass
+class Member:
+    id: int
+    group: object
+    code: object
+
+
+def test_unhashable_composite_value():
+    mapper = Registry().map_imperatively(
+        Member, unique_keys=[("group", "code")],
+    )
+
+    with pytest.raises(KeyValueError):
+        mapper.unique_values(Member(id=1, group=1, code=["a"]))

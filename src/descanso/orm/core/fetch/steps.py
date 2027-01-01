@@ -1,19 +1,26 @@
 """Sources and selects: what a method returns and how to call it."""
 
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Generic, TypeVar
 
 from descanso.orm.core._access import read, write
-from descanso.orm.core.declare.paths import Each, read_values
+from descanso.orm.core._key import Key
+from descanso.orm.core.declare.paths import (
+    Each,
+    key_value,
+    read_values,
+    step_name,
+)
 from descanso.orm.core.errors import (
     GroupingError,
+    KeyValueError,
     RepeatedPageError,
     ResponsePathError,
     UnexpectedDataError,
     UnexpectedValueError,
 )
-from descanso.orm.core.fetch.arguments import CallBuilder
+from descanso.orm.core.fetch.arguments import CallSignature
 from descanso.orm.core.fetch.keys import KeyArgument
 from descanso.orm.core.fetch.pagination import Pagination, read_field
 
@@ -25,15 +32,15 @@ _ResponseT = TypeVar("_ResponseT")
 class StepSpec(Generic[_ModelT_co]):
     """Method returning models of `model` or their keys.
 
-    `call` builds arguments of the method, `by` maps keys of the model to
+    `signature` binds arguments of the method, `by` maps keys of the model to
     arguments receiving their values. `pagination` describes pages of
     a selection, without it a selection is a single call.
     """
 
     name: str
     model: type[_ModelT_co]
-    call: CallBuilder
-    by: Mapping[str, KeyArgument]
+    signature: CallSignature
+    by: Mapping[Key, KeyArgument]
     pagination: Pagination | None
 
     def count(self, response: object) -> int:
@@ -96,18 +103,22 @@ class SelectSpec(StepSpec[_ModelT_co]):
 
     keys: tuple[str | Each, ...]
     group_by: tuple[str | Each, ...] | None
-    resolve_by: str | None
+    resolve_by: Key | None
 
     def count(self, response: object) -> int:
         return len(self.found_keys(response))
 
     def found_keys(self, response: object) -> list[object]:
-        return read_values(response, self.keys, self.name)
+        """Return keys of `resolve_by`, tuples for a composite key."""
+        keys = read_values(response, self.keys, self.name)
+        if self.resolve_by is None:
+            return keys
+        return self._key_values(keys, self.resolve_by, self.keys)
 
     def groups(
         self,
         response: object,
-        key: str,
+        key: Key,
     ) -> list[tuple[object, object]]:
         """Return pairs of a value of the key of this step and a found key.
 
@@ -115,54 +126,28 @@ class SelectSpec(StepSpec[_ModelT_co]):
         """
         if self.group_by is None:
             raise GroupingError(self.name, key)
-        groups = read_values(response, self.group_by, self.name)
+        groups = self._key_values(
+            read_values(response, self.group_by, self.name),
+            key,
+            self.group_by,
+        )
         found = self.found_keys(response)
         if len(groups) != len(found):
             raise GroupingError(self.name, key)
         return list(zip(groups, found, strict=True))
 
-
-class NotComparableError(Exception):
-    """Value cannot be compared reliably."""
-
-
-PLAIN_TYPES = (str, bytes, int, float, bool, type(None))
-
-
-MAX_SNAPSHOT_DEPTH = 32
-
-
-def call_snapshot(call: tuple[list[object], dict[str, object]]) -> object:
-    """Return a structure to compare calls, None if it is impossible.
-
-    Only exact built-in plain values, lists, tuples and dicts are compared:
-    other objects may change or compare in any way. Containers referenced
-    twice and deep nesting are not compared either, so a snapshot costs
-    one visit per container. Types are kept, so ``[]`` and ``{}`` differ.
-    """
-    try:
-        return snapshot(call, set(), 0)
-    except NotComparableError:
-        return None
-
-
-def snapshot(value: object, seen: set[int], depth: int) -> object:
-    """Return a copy of the value, `seen` collects visited containers."""
-    if type(value) in PLAIN_TYPES:
-        return (type(value), value)
-    if id(value) in seen or depth > MAX_SNAPSHOT_DEPTH:
-        raise NotComparableError
-    seen.add(id(value))
-    if type(value) in (list, tuple) and isinstance(value, Sequence):
-        return (type(value), tuple(
-            snapshot(item, seen, depth + 1) for item in value
-        ))
-    if type(value) is dict and isinstance(value, Mapping):
-        return (dict, tuple(
-            (snapshot(name, seen, depth + 1), snapshot(item, seen, depth + 1))
-            for name, item in value.items()
-        ))
-    raise NotComparableError
+    def _key_values(
+        self,
+        values: Sequence[object],
+        key: Key,
+        path: tuple[str | Each, ...],
+    ) -> list[object]:
+        """Return values of the key read by the path of this step."""
+        try:
+            return [key_value(value, key) for value in values]
+        except KeyValueError as error:
+            place = ".".join(("field", *map(step_name, path)))
+            raise replace(error, place=f"{self.name} {place}") from None
 
 
 def replace_models(
@@ -171,8 +156,7 @@ def replace_models(
 ) -> _ResponseT:
     """Replace items of a list or return the model instead of a model.
 
-    Replacing models are checked by the loading plan, the check here keeps
-    the type of the response.
+    Fails if the returned model has another class than the response.
     """
     if isinstance(response, list):
         response[:] = models
@@ -200,39 +184,38 @@ class PageReader:
         self.spec = spec
         pagination = spec.pagination
         params = {} if pagination is None else pagination.first_params()
-        defaults = spec.call.inputs.defaults()
+        defaults = spec.signature.defaults()
         self._pagination = pagination
         self._first = {**defaults, **params, **arguments}
         self._next: Mapping[str, object] | None = self._first
         self._requested: list[Mapping[str, object]] = []
-        self._calls: list[object] = []
 
     def first_call(self) -> tuple[list[object], dict[str, object]]:
         """Return arguments of the first call without reading pages."""
-        return self.spec.call.call(self._first)
+        return self.spec.signature.split(self._first)
 
     def next_call(self) -> tuple[list[object], dict[str, object]] | None:
         """Return positional and keyword arguments of the next call."""
         if self._next is None:
             return None
         arguments = self._next
-        call = self.spec.call.call(arguments)
-        snapshot = None if self._pagination is None else call_snapshot(call)
-        if arguments in self._requested or (
-            snapshot is not None and snapshot in self._calls
-        ):
+        if arguments in self._requested:
             raise RepeatedPageError(arguments)
         self._requested.append(arguments)
-        if snapshot is not None:
-            self._calls.append(snapshot)
-        return call
+        return self.spec.signature.split(arguments)
 
-    def accept(self, response: object) -> None:
-        """Take the response to the last call."""
+    def accept(self, response: object, received: int | None = None) -> None:
+        """Take the response to the last call.
+
+        `received` is the number of its items, models of a source or keys
+        of a select. It is counted if needed when it is not passed.
+        """
         if self._pagination is None:
             self._next = None
             return
-        params = self._next_params(self._pagination, response)
+        if received is None:
+            received = self.spec.count(response)
+        params = self._next_params(self._pagination, response, received)
         last = self._requested[-1]
         self._next = None if params is None else {**last, **params}
 
@@ -240,10 +223,11 @@ class PageReader:
         self,
         pagination: Pagination,
         response: object,
+        received: int,
     ) -> Mapping[str, object] | None:
         try:
             return pagination.next_params(
-                response, self._requested[-1], self.spec.count(response),
+                response, self._requested[-1], received,
             )
         except ResponsePathError as error:
             raise ResponsePathError(

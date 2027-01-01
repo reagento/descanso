@@ -9,8 +9,11 @@ from dataclasses import dataclass
 from enum import Enum
 
 from descanso.orm.core._access import as_sequence, is_missing, read
+from descanso.orm.core._key import Key, key_name
 from descanso.orm.core.errors import (
+    CompositePathError,
     EachInPathError,
+    KeyValueError,
     MissingFieldError,
     ResponsePathError,
     UnexpectedDataError,
@@ -154,14 +157,90 @@ class PathRef:
 
 
 @dataclass(frozen=True)
+class CompositeRef:
+    """Fields of a model forming a composite key, such as ``remote["a", "b"]``.
+
+    Its value is a tuple of values of the fields, there is no value if one
+    of them is None.
+    """
+
+    side: Side
+    names: tuple[str, ...]
+
+    def values(self, model: object) -> list[object]:
+        parts = [self._read(model, name) for name in self.names]
+        if any(part is None for part in parts):
+            return []
+        return [key_value(parts, self.names)]
+
+    def _read(self, model: object, name: str) -> object:
+        value = read(model, name)
+        if is_missing(value):
+            raise MissingFieldError(type(model), name)
+        return value
+
+    def field_path(self) -> str:
+        return key_name(self.names)
+
+    def __str__(self) -> str:
+        return f"{self.side.value}[{', '.join(map(repr, self.names))}]"
+
+
+def key_value(value: object, key: Key) -> object:
+    """Return a value of the key, a tuple for a composite key.
+
+    A value of a composite key is any sequence of the size of the key,
+    such as a list from JSON.
+    """
+    if not isinstance(key, tuple):
+        return value
+    if not isinstance(value, Sequence) or isinstance(value, str | bytes):
+        raise KeyValueError(key, value)
+    items = tuple(value)
+    if len(items) != len(key) or not all(map(is_hashable, items)):
+        raise KeyValueError(key, value)
+    return items
+
+
+def is_hashable(value: object) -> bool:
+    try:
+        hash(value)
+    except TypeError:
+        return False
+    return True
+
+
+@dataclass(frozen=True)
+class TupleRef:
+    """Values of a path used as values of a composite key.
+
+    A value with a None item is skipped.
+    """
+
+    ref: PathRef
+    key: tuple[str, ...]
+
+    def values(self, model: object) -> list[object]:
+        values = [key_value(item, self.key) for item in self.ref.values(model)]
+        return [
+            value for value in values
+            if isinstance(value, tuple) and None not in value
+        ]
+
+
+# path of a relationship: a field path or fields of a composite key
+KeyRef = PathRef | CompositeRef
+
+
+@dataclass(frozen=True)
 class JoinCondition:
     """Condition of a relationship before binding to mappers.
 
     `many` is set by `in_()`: the local path contains several keys.
     """
 
-    local: PathRef
-    remote: PathRef
+    local: KeyRef
+    remote: KeyRef
     many: bool
 
     def __str__(self) -> str:
@@ -175,24 +254,37 @@ class RelationPath:
     """Path inside a model joined by a relationship.
 
     Attribute access extends the path, ``each()`` steps into every element
-    of an array. Names `each`, `in_`, `_ref` and dunder names are reserved.
+    of an array, ``local["a", "b"]`` and ``remote["a", "b"]`` are fields of
+    a composite key. Names `each`, `in_`, `_ref` and dunder names are
+    reserved.
     """
 
-    _ref: PathRef
+    _ref: KeyRef
 
     def __getattr__(self, name: str) -> "RelationPath":
         if name.startswith("__"):
             raise AttributeError(name)
-        return RelationPath(PathRef(self._ref.side, (*self._ref.steps, name)))
+        return RelationPath(PathRef(self._ref.side, (*steps(self._ref), name)))
+
+    def __getitem__(self, names: Key) -> "RelationPath":
+        """Return fields of a composite key, only at the root of a side.
+
+        The key is checked by ``configure()``.
+        """
+        if steps(self._ref):
+            raise CompositePathError(f"{self._ref}[{names!r}]")
+        if not isinstance(names, tuple):
+            names = (names,)
+        return RelationPath(CompositeRef(self._ref.side, names))
 
     def each(self) -> "RelationPath":
-        steps = (*self._ref.steps, Each.EACH)
-        return RelationPath(PathRef(self._ref.side, steps))
+        path = (*steps(self._ref), Each.EACH)
+        return RelationPath(PathRef(self._ref.side, path))
 
     def in_(self, keys: "RelationPath") -> JoinCondition:
         """Match this remote key with any of local keys."""
         local = keys._ref  # noqa: SLF001
-        if Each.EACH not in local.steps:
+        if isinstance(local, PathRef) and Each.EACH not in local.steps:
             local = PathRef(local.side, (*local.steps, Each.EACH))
         return JoinCondition(local=local, remote=self._ref, many=True)
 
@@ -204,6 +296,13 @@ class RelationPath:
 
     def __repr__(self) -> str:
         return str(self._ref)
+
+
+def steps(ref: KeyRef) -> tuple[str | Each, ...]:
+    """Return steps of a path, a composite key has no steps to extend."""
+    if isinstance(ref, CompositeRef):
+        raise CompositePathError(str(ref))
+    return ref.steps
 
 
 field = FieldPath()

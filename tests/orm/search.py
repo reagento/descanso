@@ -21,8 +21,8 @@ from .repository import Repository
 class CommentSearch:
     """Plain Python client finding keys of comments, calls are logged.
 
-    Searches return keys in order of the database, other methods return
-    rows in reverse order.
+    Searches return keys in order of the database. `get_comments` and
+    `resolve` answer in reverse order, so the session must restore it.
     """
 
     def __init__(self, db: Database) -> None:
@@ -31,6 +31,7 @@ class CommentSearch:
         self.hits: list[int] = []
         self.hidden: set[int] = set()
         self.error: Exception | None = None
+        self.shifted = False
         self.page: dict[str, object] = {}
 
     def search(
@@ -45,6 +46,18 @@ class CommentSearch:
         self.page.update(ids=found[offset:offset + limit], count=len(found))
         return self.page
 
+    def search_published(
+        self,
+        parent_ids: Sequence[int],
+        states: list[str] = ["published"],  # noqa: B006
+    ) -> list[object]:
+        """Search with a mutable default argument.
+
+        A complete collection is reused without comparing such arguments.
+        """
+        self.calls.append(("search_published", list(parent_ids)))
+        return [row["id"] for row in self._rows(parent_ids)]
+
     def search_one(self, parent_id: int) -> list[object]:
         self.calls.append(("search_one", parent_id))
         return [row["id"] for row in self._rows([parent_id])]
@@ -58,6 +71,16 @@ class CommentSearch:
     def references(self, parent_id: int) -> list[str]:
         self.calls.append(("references", parent_id))
         return [f"c{row['id']}" for row in self._rows([parent_id])]
+
+    def reference_page(
+        self,
+        parent_ids: Sequence[int],
+        offset: int = 0,
+        limit: int = 1,
+    ) -> dict[str, object]:
+        self.calls.append(("reference_page", offset))
+        refs = [f"c{row['id']}" for row in self._rows(parent_ids)]
+        return {"refs": refs[offset:offset + limit], "count": len(refs)}
 
     def resolve(self, external_ids: Sequence[str]) -> list[dict[str, object]]:
         self.calls.append(("resolve", list(external_ids)))
@@ -101,23 +124,16 @@ class CommentSearch:
         rows = [row for row in self.db.comments if row["id"] in ids]
         return [f"u{row['id']}" for row in rows]
 
-    def get_by_uuid(self, uuid: str) -> list[Comment]:
-        self.calls.append(("get_by_uuid", uuid))
-        rows = [row for row in self.db.comments if f"u{row['id']}" == uuid]
-        return retort.load(rows, list[Comment])
+    def lookup_one(self, comment_id: int) -> list[str]:
+        self.calls.append(("lookup_one", comment_id))
+        return self.lookup([comment_id])
 
-    def resolve_refs(
-        self,
-        external_ids: Sequence[str] = (),
-        legacy_ids: Sequence[str] = (),
-    ) -> list[dict[str, object]]:
-        """Resolve references, they lead to different comments."""
-        self.calls.append(("resolve_refs", [*external_ids, *legacy_ids]))
-        return [
-            {"ref": ref, "id": 10} for ref in external_ids
-        ] + [
-            {"ref": ref, "id": 11} for ref in legacy_ids
-        ]
+    def get_by_uuid(self, uuid: str) -> list[Comment]:
+        """Return the comment, the next one if `shifted` is set."""
+        self.calls.append(("get_by_uuid", uuid))
+        comment_id = int(uuid[1:]) + (1 if self.shifted else 0)
+        rows = [row for row in self.db.comments if row["id"] == comment_id]
+        return retort.load(rows, list[Comment])
 
     def get_comments(self, ids: Sequence[int]) -> list[Comment]:
         self.calls.append(("get_comments", list(ids)))

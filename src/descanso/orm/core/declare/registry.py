@@ -1,5 +1,6 @@
 from collections.abc import Iterable, Mapping, Sequence
 
+from descanso.orm.core._key import Key, is_valid_key
 from descanso.orm.core.declare._bound import (
     BoundRelationship,
     bind_relationship,
@@ -7,6 +8,7 @@ from descanso.orm.core.declare._bound import (
 from descanso.orm.core.declare.mapping import Mapper, Relationship
 from descanso.orm.core.errors import (
     AlreadyMappedError,
+    KeyDeclarationError,
     NotConfiguredError,
     RelationshipCycleError,
     UnmappedTargetError,
@@ -32,17 +34,28 @@ class Registry:
         *,
         properties: Mapping[str, Relationship] | None = None,
         primary_key: str = "id",
+        unique_keys: Sequence[Key] = (),
     ) -> Mapper:
         """Map a model without changing its class.
 
         `properties` are keyed by dot separated paths of attributes
-        receiving related models.
+        receiving related models. `unique_keys` are other keys finding one
+        model: a field name or a tuple of names of a composite key.
         """
         if cls in self._mappers:
             raise AlreadyMappedError(cls)
+        if isinstance(unique_keys, str):
+            raise KeyDeclarationError(cls, unique_keys)
+        declared: set[frozenset[str]] = set()
+        for key in unique_keys:
+            fields = frozenset((key,) if isinstance(key, str) else key)
+            if not is_valid_key(key) or fields in declared:
+                raise KeyDeclarationError(cls, key)
+            declared.add(fields)
         mapper = Mapper(
             cls,
             primary_key=primary_key,
+            unique_keys=unique_keys,
             properties=dict(properties or {}),
         )
         self._mappers[cls] = mapper

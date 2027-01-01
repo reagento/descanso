@@ -3,6 +3,7 @@
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 
+from descanso.orm.core._key import Key
 from descanso.orm.core.declare.mapping import Mapper
 from descanso.orm.core.errors import LoadingOrderError, LoadingOrderProblem
 
@@ -12,7 +13,7 @@ class FetchRequest:
     """Fetching models of the mapper by values of its loader key."""
 
     mapper: Mapper
-    key: str
+    key: Key
     values: Sequence[object]
 
 
@@ -24,37 +25,49 @@ class FetchQueue:
     """
 
     def __init__(self) -> None:
-        self._next: dict[tuple[Mapper, str], dict[object, None]] = {}
-        self._current: list[FetchRequest] = []
+        self._next: dict[tuple[Mapper, Key], dict[object, None]] = {}
+        self._level: list[FetchRequest] = []
         self._pending: list[FetchRequest] = []
 
-    def add(self, mapper: Mapper, key: str, values: Iterable[object]) -> None:
+    def add(self, mapper: Mapper, key: Key, values: Iterable[object]) -> None:
         self._next.setdefault((mapper, key), {}).update(dict.fromkeys(values))
 
-    def next_request(
-        self,
-        is_known: Callable[[Mapper, str, object], bool],
-    ) -> FetchRequest | None:
-        """Return the next request or None if all keys are fetched.
+    def next_level(self) -> list[FetchRequest] | None:
+        """Return candidates of requests of the next level.
 
-        Values known by `is_known` at the moment of a request are skipped.
+        Returns None if there are no keys to fetch.
         """
-        while self._current or self._next:
-            if not self._current:
-                self._start_next_level()
-                continue
-            candidate = self._current.pop(0)
-            mapper, key = candidate.mapper, candidate.key
-            unknown = [
-                value for value in candidate.values
-                if not is_known(mapper, key, value)
-            ]
-            if unknown:
-                request = FetchRequest(mapper, key, unknown)
-                self._pending.append(request)
-                return request
         self._check_done()
-        return None
+        if not self._next:
+            return None
+        self._level = [
+            FetchRequest(mapper, key, list(values))
+            for (mapper, key), values in self._next.items()
+        ]
+        self._next = {}
+        return list(self._level)
+
+    def start(
+        self,
+        candidate: FetchRequest,
+        is_known: Callable[[Mapper, Key, object], bool],
+    ) -> FetchRequest | None:
+        """Return the request of unknown values or None if all are known.
+
+        Values known by `is_known` at the moment of the call are skipped.
+        """
+        if candidate not in self._level:
+            raise LoadingOrderError(LoadingOrderProblem.NOT_PENDING, candidate)
+        self._level.remove(candidate)
+        unknown = [
+            value for value in candidate.values
+            if not is_known(candidate.mapper, candidate.key, value)
+        ]
+        if not unknown:
+            return None
+        request = FetchRequest(candidate.mapper, candidate.key, unknown)
+        self._pending.append(request)
+        return request
 
     def check_pending(self, request: FetchRequest) -> None:
         if request not in self._pending:
@@ -64,19 +77,11 @@ class FetchQueue:
         self._pending.remove(request)
 
     def is_empty(self) -> bool:
-        return not (self._current or self._next or self._pending)
-
-    def _start_next_level(self) -> None:
-        self._check_done()
-        self._current = [
-            FetchRequest(mapper, key, list(values))
-            for (mapper, key), values in self._next.items()
-        ]
-        self._next = {}
+        return not (self._next or self._level or self._pending)
 
     def _check_done(self) -> None:
-        if self._pending:
+        if self._level or self._pending:
             raise LoadingOrderError(
                 LoadingOrderProblem.LEVEL_NOT_ACCEPTED,
-                self._pending,
+                self._level or self._pending,
             )

@@ -12,7 +12,11 @@ from descanso.orm import (
 )
 
 PAGES = OffsetPagination(limit=2, total=field.meta.total)
-PAGE = {"meta": {"total": 5}}
+
+
+def page() -> dict[str, object]:
+    """Response with 5 items in the selection."""
+    return {"meta": {"total": 5}}
 
 
 def test_first_page():
@@ -21,18 +25,18 @@ def test_first_page():
 
 def test_offset_grows_by_received_models():
     # the server returned one model instead of two
-    params = PAGES.next_params(PAGE, {"offset": 2, "limit": 2}, received=1)
+    params = PAGES.next_params(page(), {"offset": 2, "limit": 2}, received=1)
 
     assert params == {"offset": 3}
 
 
 def test_last_page():
-    assert PAGES.next_params(PAGE, {"offset": 4, "limit": 2}, 1) is None
+    assert PAGES.next_params(page(), {"offset": 4, "limit": 2}, 1) is None
 
 
 def test_empty_page_before_total():
     with pytest.raises(EmptyPageError):
-        PAGES.next_params(PAGE, {"offset": 2, "limit": 2}, received=0)
+        PAGES.next_params(page(), {"offset": 2, "limit": 2}, received=0)
 
 
 def test_missing_total():

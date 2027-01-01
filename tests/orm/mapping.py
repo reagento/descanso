@@ -11,7 +11,7 @@ BY_AUTHOR = local.author_id == remote.id
 
 
 def make_registry() -> Registry:
-    """Return configured mappers, owners are registered before targets."""
+    """Return configured mappers of the test domain."""
     mappers = Registry()
     mappers.map_imperatively(
         Article,

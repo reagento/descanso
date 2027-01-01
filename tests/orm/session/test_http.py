@@ -1,6 +1,7 @@
 """Sessions over Descanso REST and JSON-RPC clients."""
 
 import pytest
+from httpx import Client, MockTransport
 
 from descanso import ServerError
 from descanso.orm import Registry
@@ -15,9 +16,11 @@ from .clients import (
     Directory,
     DirectorySession,
     MixedSession,
+    SearchDirectorySession,
     SyncApi,
 )
-from .connections import async_api, directory, sync_api
+from .connections import BASE_URL, async_api, directory, sync_api
+from .server import FakeServer
 
 
 @pytest.fixture
@@ -69,6 +72,28 @@ def test_jsonrpc_source(
 
     assert session.articles() == expected_articles
     assert session.users(body=[2]) == [User(2, "user2")]
+
+
+def test_jsonrpc_filters_in_one_object(
+    mappers: Registry,
+    db: Database,
+    expected_articles: list[Article],
+):
+    server = FakeServer(db)
+    http = Client(transport=MockTransport(server.handle))
+    clients = {SyncApi: sync_api(db), Directory: Directory(BASE_URL, http)}
+    session = SearchDirectorySession(mappers, clients)
+
+    assert session.articles() == expected_articles
+    page = session.users(ids=[1, 2], offset=1)
+
+    assert page.results == [User(2, "user2")]
+    assert server.rpc_params == [
+        {"ids": [1, 2], "offset": 0, "limit": 1},
+        {"ids": [1, 2], "offset": 1, "limit": 1},
+        {"ids": [3], "offset": 0, "limit": 1},
+        {"ids": [1, 2], "offset": 1, "limit": 1},
+    ]
 
 
 def test_descanso_and_repository(

@@ -21,12 +21,13 @@ class Item:
     _extend: dict[str, object]
 
 
-ITEM = Item(
-    owner_id=1,
-    owner=Short(2),
-    tags=[Short(3), Short(None), Short(4)],
-    _extend={"id": 5},
-)
+def item() -> Item:
+    return Item(
+        owner_id=1,
+        owner=Short(2),
+        tags=[Short(3), Short(None), Short(4)],
+        _extend={"id": 5},
+    )
 
 
 @pytest.mark.parametrize(
@@ -47,7 +48,7 @@ ITEM = Item(
     ],
 )
 def test_values(condition: JoinCondition, values: list[object]):
-    assert condition.local.values(ITEM) == values
+    assert condition.local.values(item()) == values
 
 
 def test_null_value():
@@ -58,6 +59,6 @@ def test_null_value():
 
 def test_missing_attribute():
     with pytest.raises(MissingFieldError) as error:
-        (local.parent_id == remote.id).local.values(ITEM)
+        (local.parent_id == remote.id).local.values(item())
 
     assert (error.value.model, error.value.field) == (Item, "parent_id")

@@ -14,14 +14,18 @@ class DatabaseError(Exception):
 
 @dataclass
 class Database:
-    """Source of raw rows, calls are counted by table name."""
+    """Source of raw rows, calls are counted by table name.
+
+    `failing_offsets` are offsets of pages failing once with
+    `DatabaseError`, `unavailable` counts answers 503 of paths of the fake
+    server. `max_calls` stops endless loading.
+    """
 
     articles: list[dict[str, object]] = field(default_factory=list)
     users: list[dict[str, object]] = field(default_factory=list)
     tags: list[dict[str, object]] = field(default_factory=list)
     comments: list[dict[str, object]] = field(default_factory=list)
     digest: dict[str, object] = field(default_factory=dict)
-    groups: list[list[dict[str, object]]] = field(default_factory=list)
     failing_offsets: set[int] = field(default_factory=set)
     unavailable: Counter[str] = field(default_factory=Counter)
     overstated_total: int = 0
@@ -75,14 +79,6 @@ class Database:
         return {
             "data": {"comments": self._slice(found, offset, limit)},
             "meta": {"total": self._total(found)},
-        }
-
-    def get_groups(self, offset: int = 0, limit: int = 2) -> dict[str, object]:
-        self._count("groups")
-        page = self._slice(self.groups, offset, limit)
-        return {
-            "groups": [{"users": users} for users in page],
-            "total": len(self.groups),
         }
 
     def get_digest(self) -> dict[str, object]:

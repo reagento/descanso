@@ -1,30 +1,36 @@
 """Loading of models and their relationships through steps of a session.
 
-Loading is written as generators yielding calls of methods and receiving
-their responses, so the same code serves sync and async sessions:
-execute a generator with `run()` or `run_async()`.
+Loading is written as generators yielding calls of methods, so the same
+code serves sync and async sessions, see `descanso.orm.core.execution`.
+Independent requests are gathered, so they may run concurrently, results
+are applied in the same order anyway.
 """
 
-from collections.abc import Callable, Generator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
-from typing import Protocol, TypeVar
+from typing import NamedTuple, TypeVar
 
 from descanso.orm.core._access import is_missing, read
+from descanso.orm.core._key import Key
 from descanso.orm.core.assemble._plan import LoadingPlan
+from descanso.orm.core.assemble._queue import FetchRequest
 from descanso.orm.core.assemble.identity_map import IdentityMap
 from descanso.orm.core.declare.mapping import Mapper
+from descanso.orm.core.declare.paths import key_value
 from descanso.orm.core.declare.registry import Registry
 from descanso.orm.core.errors import (
     GroupingError,
+    KeySourceError,
     MissingRelatedError,
     MissingSourceError,
     MissingStepError,
+    NotUniqueKeyError,
     OneResultError,
-    PrimaryKeySourceError,
     StepCycleError,
     UnmappedTypeError,
 )
+from descanso.orm.core.execution import Call, Loading, StepCall, gather
 from descanso.orm.core.fetch.keys import KeyArgument
 from descanso.orm.core.fetch.steps import (
     PageReader,
@@ -38,84 +44,42 @@ _ResponseT = TypeVar("_ResponseT")
 _ItemT = TypeVar("_ItemT")
 
 
-class StepCall(Protocol):
-    """Source or select bound to a client: calls its method."""
-
-    @property
-    def spec(self) -> StepSpec[object]:
-        raise NotImplementedError
-
-    def call(
-        self,
-        args: Sequence[object],
-        kwargs: Mapping[str, object],
-    ) -> object:
-        raise NotImplementedError
-
-    async def call_async(
-        self,
-        args: Sequence[object],
-        kwargs: Mapping[str, object],
-    ) -> object:
-        raise NotImplementedError
-
-
-@dataclass(frozen=True)
-class Call:
-    """Call of a method requested by loading, send back its response."""
-
-    step: StepCall
-    args: Sequence[object]
-    kwargs: Mapping[str, object]
-
-
-Loading = Generator[Call, object, _T]
-
 @dataclass(frozen=True)
 class Found:
     """Primary keys of models for values of a key.
 
-    `shared` tells if the result can be reused by other operations: it
-    does not depend on `build_kwargs`.
+    `models` are new models returned by `LoadingPlan.take()`, in order of
+    fetching.
     """
 
     keys: dict[object, list[object]]
-    shared: bool
+    models: list[object]
 
 
 # requested values and keys found for them
 Chunk = tuple[Sequence[object], list[object]]
 
 # steps loading models by a key: (model, key) -> (step, argument)
-StepIndex = Mapping[tuple[type, str], tuple[StepCall, KeyArgument]]
+StepIndex = Mapping[tuple[type, Key], tuple[StepCall, KeyArgument]]
 
 
-def run(loading: Loading[_T]) -> _T:
-    """Execute loading calling sync methods."""
-    try:
-        call = next(loading)
-    except StopIteration as stop:
-        return stop.value
-    while True:
-        response = call.step.call(call.args, call.kwargs)
-        try:
-            call = loading.send(response)
-        except StopIteration as stop:
-            return stop.value
+class Fetched(NamedTuple):
+    """Result of a candidate with its position in the level."""
+
+    position: int
+    request: FetchRequest
+    found: Found
 
 
-async def run_async(loading: Loading[_T]) -> _T:
-    """Execute loading calling async methods."""
-    try:
-        call = next(loading)
-    except StopIteration as stop:
-        return stop.value
-    while True:
-        response = await call.step.call_async(call.args, call.kwargs)
-        try:
-            call = loading.send(response)
-        except StopIteration as stop:
-            return stop.value
+class ChunkModel(NamedTuple):
+    """Model fetched for a chunk of values of a key.
+
+    `value` is the value of the key the model belongs to.
+    """
+
+    model: object
+    primary_key: object
+    value: object
 
 
 def read_pages(
@@ -129,8 +93,9 @@ def read_pages(
     items: list[_ItemT] = []
     while (call := reader.next_call()) is not None:
         response = yield Call(step, *call)
-        reader.accept(response)
-        items.extend(extract(response))
+        extracted = extract(response)
+        reader.accept(response, len(extracted))
+        items.extend(extracted)
     return items
 
 
@@ -146,10 +111,17 @@ class Resolver:
         registry: Registry,
         identity_map: IdentityMap,
         index: StepIndex,
+        *,
+        concurrent: bool = False,
     ) -> None:
+        """`concurrent` requests related models of different target models
+        of a level together, otherwise they are requested one by one in
+        order of the level.
+        """
         self.registry = registry
         self.identity_map = identity_map
         self._index = index
+        self._concurrent = concurrent
 
     def plan(
         self,
@@ -170,12 +142,41 @@ class Resolver:
 
         Call `plan.commit()` to store loaded models.
         """
-        while (request := plan.next_request()) is not None:
+        while (level := plan.next_level()) is not None:
+            if self._concurrent:
+                branches = yield from gather([
+                    self._branch(plan, candidates)
+                    for candidates in by_target(level)
+                ])
+                fetched = sorted(
+                    (item for branch in branches for item in branch),
+                    key=lambda item: item.position,
+                )
+            else:
+                fetched = yield from self._branch(plan, list(enumerate(level)))
+            for item in fetched:
+                plan.accept(item.request, item.found.keys, item.found.models)
+        return plan.result()
+
+    def _branch(
+        self,
+        plan: LoadingPlan[_T],
+        candidates: Sequence[tuple[int, FetchRequest]],
+    ) -> Loading[list[Fetched]]:
+        """Fetch models for candidates one by one.
+
+        Models fetched for a candidate are not requested by next ones.
+        """
+        fetched: list[Fetched] = []
+        for index, candidate in candidates:
+            request = plan.start(candidate)
+            if request is None:
+                continue
             found = yield from self.find(
                 plan, request.mapper, request.key, request.values,
             )
-            plan.accept(request, found.keys, shared=found.shared)
-        return plan.result()
+            fetched.append(Fetched(index, request, found))
+        return fetched
 
     def complete(
         self,
@@ -189,24 +190,51 @@ class Resolver:
         plan.commit()
         return result
 
-    def get(self, model: type[_T], key: object) -> Loading[_T | None]:
-        """Return the model by primary key, load it if it is unknown."""
-        known = self.identity_map.find(model, key)
-        if known is not None:
-            return known
+    def get(
+        self,
+        model: type[_T],
+        value: object,
+        by: Key | None = None,
+    ) -> Loading[_T | None]:
+        """Return the model by a value of its primary or unique key `by`.
+
+        Known models are returned without requests. A missing model of
+        a unique key is remembered until the identity map is cleared.
+        """
         mapper = self._mapper(model)
-        if (model, mapper.primary_key) not in self._index:
-            raise PrimaryKeySourceError(model, mapper.primary_key)
+        key = mapper.primary_key if by is None else by
+        if not mapper.is_unique(key):
+            raise NotUniqueKeyError(model, key)
+        value = key_value(value, key)
+        known = self.known(model, key, value)
+        if known is not None or self.identity_map.is_absent(model, key, value):
+            return known
+        if (model, key) not in self._index:
+            raise KeySourceError(model, key)
         plan = self.plan(model)
-        found = yield from self.find(plan, mapper, mapper.primary_key, [key])
-        if not found.keys.get(key):
-            if not plan.has_new_models():
-                plan.commit()
-            return None
-        plan.add_roots([plan.model(mapper, key)])
+        found = yield from self.find(plan, mapper, key, [value])
+        primary_keys = found.keys.get(value)
+        # other fetched models are loaded and stored too
+        plan.include(mapper, found.models)
+        if primary_keys:
+            plan.add_roots([plan.model(mapper, primary_keys[0])])
         roots = yield from self.load(plan)
         plan.commit()
-        return roots[0]
+        if roots:
+            return roots[0]
+        if key != mapper.primary_key:
+            self.identity_map.add_absent(model, key, value)
+        return None
+
+    def known(self, model: type[_T], key: Key, value: object) -> _T | None:
+        """Return the stored model by a value of its primary or unique key."""
+        primary_key = (
+            value if key == self._mapper(model).primary_key
+            else self.identity_map.find_unique(model, key, value)
+        )
+        if primary_key is None:
+            return None
+        return self.identity_map.find(model, primary_key)
 
     def load_roots(
         self,
@@ -257,6 +285,7 @@ class Resolver:
             for key in keys
             for primary_key in resolved.keys[key]
         ]
+        plan.include(mapper, resolved.models)
         plan.add_roots(models)
         return models
 
@@ -264,26 +293,22 @@ class Resolver:
         self,
         plan: LoadingPlan[_T],
         mapper: Mapper,
-        key: str,
+        key: Key,
         values: Sequence[object],
     ) -> Loading[Found]:
         """Return primary keys of models for values of the key.
 
-        Known models are not requested, fetched models are given to the
-        plan.
+        Models known by a primary or unique key are not requested, fetched
+        models are given to the plan.
         """
         step, argument = self._index[mapper.cls, key]
         known: dict[object, list[object]] = {}
-        if key == mapper.primary_key:
-            known = {
-                value: [value]
-                for value in values
-                if plan.model(mapper, value) is not None
-            }
+        if mapper.is_unique(key):
+            known = known_keys(plan, mapper, key, values)
             values = [value for value in values if value not in known]
         spec = step.spec
         if not values:
-            fetched = Found({}, shared=True)
+            fetched = Found({}, [])
         elif isinstance(spec, SelectSpec):
             fetched = yield from self._select(
                 plan, mapper, key, values, step, argument, spec,
@@ -294,42 +319,70 @@ class Resolver:
             )
         else:
             raise TypeError(spec)
-        return Found({**known, **fetched.keys}, shared=fetched.shared)
+        keys = fetched.keys
+        if mapper.is_unique(key):
+            # a model may have another value than the requested one
+            keys = {
+                value: matching(plan, mapper, key, value, items)
+                for value, items in keys.items()
+            }
+        return Found({**known, **keys}, fetched.models)
 
     def _source(
         self,
         plan: LoadingPlan[_T],
         mapper: Mapper,
-        key: str,
+        key: Key,
         values: Sequence[object],
         step: StepCall,
         argument: KeyArgument,
         spec: SourceSpec[object],
     ) -> Loading[Found]:
-        found: dict[object, list[object]] = {}
-        for chunk in argument.chunks(values):
-            reader = PageReader(
-                spec, {argument.name: argument.value(chunk)},
+        grouping = Grouping(mapper, key, argument)
+        found = Found({}, [])
+        if not self._concurrent:
+            yield from self._source_chunks(
+                plan, step, spec, grouping, values, found,
             )
-            models = yield from read_pages(step, reader, spec.models)
-            plan.take(mapper, models)
-            for model in models:
-                primary_key = mapper.identity(model)
-                if key == mapper.primary_key:
-                    found[primary_key] = [primary_key]
-                    continue
-                value = (
-                    chunk[0] if argument.single
-                    else group_value(spec, model, key)
-                )
-                found.setdefault(value, []).append(primary_key)
-        return Found(found, shared=spec.call.is_static)
+            return found
+        chunks = [
+            source_chunk(step, spec, grouping, chunk)
+            for chunk in argument.chunks(values)
+        ]
+        for models in (yield from gather(chunks)):
+            grouping.take(plan, models, found)
+        return found
+
+    def _source_chunks(
+        self,
+        plan: LoadingPlan[_T],
+        step: StepCall,
+        spec: SourceSpec[object],
+        grouping: "Grouping",
+        values: Sequence[object],
+        found: Found,
+    ) -> Loading[None]:
+        """Request chunks one by one, add their models to `found`.
+
+        Models of a chunk are checked before the next one is requested.
+        Values of a unique key found by previous chunks are not requested.
+        """
+        mapper, key = grouping.mapper, grouping.key
+        for chunk in grouping.argument.chunks(values):
+            missing = list(chunk)
+            if mapper.is_unique(key):
+                known = known_keys(plan, mapper, key, chunk)
+                found.keys.update(known)
+                missing = [value for value in chunk if value not in known]
+            if missing:
+                models = yield from source_chunk(step, spec, grouping, missing)
+                grouping.take(plan, models, found)
 
     def _select(
         self,
         plan: LoadingPlan[_T],
         mapper: Mapper,
-        key: str,
+        key: Key,
         values: Sequence[object],
         step: StepCall,
         argument: KeyArgument,
@@ -345,6 +398,7 @@ class Resolver:
         found, ungrouped = yield from self._search(
             step, argument, spec, key, unknown,
         )
+        plan.add_transitions(name, found)
         transitions = {**known, **found}
         next_key = spec.resolve_by or mapper.primary_key
         keys = [item for items in transitions.values() for item in items]
@@ -352,36 +406,23 @@ class Resolver:
         resolved = yield from self.find(plan, mapper, next_key, keys)
         check_resolved(mapper, next_key, keys, resolved.keys)
         result = {
-            value: [
-                primary_key
-                for item in items
-                for primary_key in resolved.keys[item]
-            ]
+            value: primary_keys_of(items, resolved.keys)
             for value, items in transitions.items()
         }
-        by_models = ModelGroups(spec, key)
         for chunk, items in ungrouped:
-            by_models.request(chunk)
-            for item in items:
-                by_models.add(item, [
-                    (plan.model(mapper, primary_key), primary_key)
-                    for primary_key in resolved.keys[item]
-                ])
-        for value, primary_keys in by_models.primary_keys.items():
-            result.setdefault(value, []).extend(primary_keys)
-        static = spec.call.is_static
-        plan.add_transitions(name, found, shared=static)
-        plan.add_transitions(
-            name, by_models.complete(), shared=static and resolved.shared,
-        )
-        return Found(result, shared=static and resolved.shared)
+            models = [
+                (primary_key, plan.model(mapper, primary_key))
+                for primary_key in primary_keys_of(items, resolved.keys)
+            ]
+            result.update(by_model_field(spec, mapper, key, chunk, models))
+        return Found(result, resolved.models)
 
     def _search(
         self,
         step: StepCall,
         argument: KeyArgument,
         spec: SelectSpec[object],
-        key: str,
+        key: Key,
         values: Sequence[object],
     ) -> Loading[tuple[dict[object, list[object]], list[Chunk]]]:
         """Return found keys by values and found keys of chunks of values.
@@ -390,21 +431,30 @@ class Resolver:
         """
         found: dict[object, list[object]] = {}
         ungrouped: list[Chunk] = []
-        for chunk in argument.chunks(values):
-            reader = PageReader(
-                spec, {argument.name: argument.value(chunk)},
-            )
-            if spec.group_by is not None:
-                pairs = yield from read_pages(
-                    step, reader, partial(spec.groups, key=key),
+        chunks = argument.chunks(values)
+        if spec.group_by is not None:
+            pairs = yield from gather([
+                read_pages(
+                    step,
+                    chunk_reader(spec, argument, chunk),
+                    partial(spec.groups, key=key),
                 )
-                found.update(grouped(chunk, pairs))
-            elif argument.single:
-                keys = yield from read_pages(step, reader, spec.found_keys)
-                found[chunk[0]] = keys
+                for chunk in chunks
+            ])
+            for chunk, chunk_pairs in zip(chunks, pairs, strict=True):
+                found.update(grouped(chunk, chunk_pairs))
+            return found, ungrouped
+        keys = yield from gather([
+            read_pages(
+                step, chunk_reader(spec, argument, chunk), spec.found_keys,
+            )
+            for chunk in chunks
+        ])
+        for chunk, chunk_keys in zip(chunks, keys, strict=True):
+            if argument.single:
+                found[chunk[0]] = chunk_keys
             else:
-                keys = yield from read_pages(step, reader, spec.found_keys)
-                ungrouped.append((chunk, keys))
+                ungrouped.append((chunk, chunk_keys))
         return found, ungrouped
 
     def _mapper(self, model: type) -> Mapper:
@@ -412,6 +462,79 @@ class Resolver:
         if mapper is None:
             raise UnmappedTypeError(model)
         return mapper
+
+
+def chunk_reader(
+    spec: StepSpec[object],
+    argument: KeyArgument,
+    chunk: Sequence[object],
+) -> PageReader:
+    """Return the reader of all pages of the call for the chunk of values."""
+    return PageReader(spec, {argument.name: argument.value(chunk)})
+
+
+def by_target(
+    level: Sequence[FetchRequest],
+) -> list[list[tuple[int, FetchRequest]]]:
+    """Return candidates of the level by their target models with indexes.
+
+    Candidates of different target models are independent.
+    """
+    result: dict[Mapper, list[tuple[int, FetchRequest]]] = {}
+    for index, candidate in enumerate(level):
+        result.setdefault(candidate.mapper, []).append((index, candidate))
+    return list(result.values())
+
+
+@dataclass(frozen=True)
+class Grouping:
+    """How models fetched by a key are grouped."""
+
+    mapper: Mapper
+    key: Key
+    argument: KeyArgument
+
+    def entry(
+        self,
+        spec: SourceSpec[object],
+        chunk: Sequence[object],
+        model: object,
+    ) -> ChunkModel:
+        # a model found by a unique key is grouped by its own value
+        mapper = self.mapper
+        primary_key = mapper.identity(model)
+        if self.key == mapper.primary_key:
+            value = primary_key
+        elif self.argument.single and not mapper.is_unique(self.key):
+            value = chunk[0]
+        else:
+            value = model_value(spec, mapper, model, self.key)
+        return ChunkModel(model, primary_key, value)
+
+    def take(
+        self,
+        plan: LoadingPlan[_T],
+        models: Sequence[ChunkModel],
+        found: Found,
+    ) -> None:
+        """Give models of a chunk to the plan and add them to `found`."""
+        mapper = self.mapper
+        found.models.extend(plan.take(mapper, [item.model for item in models]))
+        for item in models:
+            if item.value is not None:
+                found.keys.setdefault(item.value, []).append(item.primary_key)
+
+
+def source_chunk(
+    step: StepCall,
+    spec: SourceSpec[object],
+    grouping: Grouping,
+    chunk: Sequence[object],
+) -> Loading[list[ChunkModel]]:
+    """Return models of all pages of a chunk of values."""
+    reader = chunk_reader(spec, grouping.argument, chunk)
+    models = yield from read_pages(step, reader, spec.models)
+    return [grouping.entry(spec, chunk, model) for model in models]
 
 
 def grouped(
@@ -429,73 +552,99 @@ def grouped(
     return result
 
 
-class ModelGroups:
-    """Found keys and primary keys grouped by values read from models.
+def primary_keys_of(
+    keys: Sequence[object],
+    resolved: Mapping[object, Sequence[object]],
+) -> list[object]:
+    """Return primary keys of models of found keys in their order."""
+    return [primary_key for key in keys for primary_key in resolved[key]]
 
-    Register requested values with `request()` before their found keys.
-    A found key with models of one value is a complete transition of the
-    value. Models of a found key with different values are grouped
-    separately, such values are not complete transitions.
+
+def by_model_field(
+    spec: SelectSpec[object],
+    mapper: Mapper,
+    key: Key,
+    values: Sequence[object],
+    models: Sequence[tuple[object, object]],
+) -> dict[object, list[object]]:
+    """Return primary keys of models by their values of the key.
+
+    `models` are pairs of a primary key and a model. Only the requested
+    values are returned, models of other values belong to other calls.
     """
-
-    def __init__(self, spec: SelectSpec[object], key: str) -> None:
-        self._spec = spec
-        self._key = key
-        self.primary_keys: dict[object, list[object]] = {}
-        self._found: dict[object, list[object]] = {}
-        self._split: set[object] = set()
-        self._requested: set[object] = set()
-
-    def request(self, values: Sequence[object]) -> None:
-        """Take values requested by the call returning next found keys."""
-        self._requested = set(values)
-        self._found.update({value: [] for value in values})
-
-    def add(
-        self,
-        found: object,
-        models: Sequence[tuple[object, object]],
-    ) -> None:
-        """Group models of a found key, they are pairs with primary keys.
-
-        Models of values not requested by the call are skipped.
-        """
-        values = [
-            group_value(self._spec, model, self._key) for model, _ in models
-        ]
-        pairs = [
-            (value, primary_key)
-            for value, (_, primary_key) in zip(values, models, strict=True)
-            if value in self._requested
-        ]
-        for value, primary_key in pairs:
-            self.primary_keys.setdefault(value, []).append(primary_key)
-        if len(set(values)) == 1:
-            if values[0] in self._requested:
-                self._found[values[0]].append(found)
-        else:
-            self._split.update(value for value, _ in pairs)
-
-    def complete(self) -> dict[object, list[object]]:
-        """Return found keys of requested values without split keys."""
-        return {
-            value: found
-            for value, found in self._found.items()
-            if value not in self._split
-        }
+    result: dict[object, list[object]] = {value: [] for value in values}
+    for primary_key, model in models:
+        value = model_value(spec, mapper, model, key)
+        if value in result:
+            result[value].append(primary_key)
+    return result
 
 
-def group_value(spec: StepSpec[object], model: object, key: str) -> object:
+def model_value(
+    spec: StepSpec[object],
+    mapper: Mapper,
+    model: object,
+    key: Key,
+) -> object | None:
+    """Return the value of the key of a model found by it.
+
+    A model without a value of a unique key gets None, it is found by
+    other keys only.
+    """
+    if key == mapper.primary_key:
+        return mapper.identity(model)
+    if mapper.is_unique(key):
+        return mapper.unique_value(model, key)
+    return group_value(spec, model, key)
+
+
+def group_value(spec: StepSpec[object], model: object, key: Key) -> object:
     """Return the value of the key of a model to group it by."""
-    value = read(model, key)
-    if value is None or is_missing(value):
+    names = key if isinstance(key, tuple) else (key,)
+    values = [read(model, name) for name in names]
+    if any(value is None or is_missing(value) for value in values):
         raise GroupingError(spec.name, key)
-    return value
+    return tuple(values) if isinstance(key, tuple) else values[0]
+
+
+def matching(
+    plan: LoadingPlan[_T],
+    mapper: Mapper,
+    key: Key,
+    value: object,
+    primary_keys: Sequence[object],
+) -> list[object]:
+    """Return the primary key of the model having the value of a unique key.
+
+    The list is empty if no model among `primary_keys` has the value.
+    """
+    expected = plan.primary_key(mapper, key, value)
+    return [expected] if expected in primary_keys else []
+
+
+def known_keys(
+    plan: LoadingPlan[_T],
+    mapper: Mapper,
+    key: Key,
+    values: Sequence[object],
+) -> dict[object, list[object]]:
+    """Return primary keys of known models by values of a unique key.
+
+    Values known to have no model get an empty list.
+    """
+    result: dict[object, list[object]] = {}
+    for value in values:
+        primary_key = plan.primary_key(mapper, key, value)
+        if primary_key is not None:
+            result[value] = [primary_key]
+        elif plan.is_absent(mapper, key, value):
+            result[value] = []
+    return result
 
 
 def check_resolved(
     mapper: Mapper,
-    key: str,
+    key: Key,
     keys: Sequence[object],
     resolved: Mapping[object, Sequence[object]],
 ) -> None:
@@ -508,7 +657,7 @@ def check_resolved(
 def check_sources(
     registry: Registry,
     models: Sequence[type],
-    index: Mapping[tuple[type, str], object],
+    index: Mapping[tuple[type, Key], object],
 ) -> None:
     """Fail if a relationship of the models cannot be loaded."""
     for model in models:
@@ -535,7 +684,7 @@ def check_chains(
         mapper = registry.mapper_for(spec.model)
         if mapper is None:
             raise UnmappedTypeError(spec.model)
-        keys: list[str] = []
+        keys: list[Key] = []
         current: StepSpec[object] = spec
         while isinstance(current, SelectSpec):
             key = current.resolve_by or mapper.primary_key
