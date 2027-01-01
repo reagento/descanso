@@ -939,8 +939,8 @@ independent calls at the same time. This example uses ``Client`` and
         )
         articles = session.articles.all(category="python")
 
-* Your clients, repositories and middleware are called from other threads,
-  so they must be thread-safe.
+* Your clients and repositories are called from other threads, so they
+  must be thread-safe.
 * The session itself is not thread-safe: call one session from one thread.
 * Do not call a session from a task of its own pool: the task waits for
   places of the pool and may stop it.
@@ -987,7 +987,7 @@ What runs at the same time
 
 ``max_workers`` limits calls of client methods running at once:
 
-* one call is one request of one page, with its middleware and retries;
+* one call is one request of one page, with all its retries;
 * all requests of the session count: sources, selects, ``get()``,
   ``populate()`` and related models. Calls of clients made without the
   session do not;
@@ -1071,18 +1071,6 @@ a limit:
         )
 
 
-Middleware and retries
-====================================
-
-A session calls methods as usual, so middleware of a method, such as
-``RetryUnavailable``, works too (see :ref:`middleware`):
-
-* the request of the called source is retried by its own middleware;
-* related models are requested by their sources with their own middleware;
-* if loading of related models fails, the call fails: its own request is
-  not sent again. Call it again to repeat all requests.
-
-
 Errors and limits
 ====================================
 
@@ -1092,6 +1080,9 @@ Limits
 * **Failures.** A failed operation changes neither the cache nor the models
   passed to it, see also lazy calls below. Cached models are not updated by
   new responses.
+* **Retries.** A retry of a method repeats only its own request. If
+  loading of related models fails, the call fails, call it again to repeat
+  all requests.
 * **Lazy calls.** ``iterate()`` and ``pages()`` store models of every page
   they return. An error of the next page does not undo them.
 * **One session, several operations.** Concurrent operations of one async
